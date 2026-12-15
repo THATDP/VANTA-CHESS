@@ -1,0 +1,787 @@
+"use client";
+
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ROOT,
+  addMove,
+  addUci,
+  createTree,
+  lastOfLine,
+  mainline,
+  pathTo,
+  promoteVariation,
+  removeNode,
+  treeFromMoves,
+  treeToPgn,
+  type MoveTree,
+} from "@/analysis/tree";
+import { playSound, soundForMove } from "@/audio/sound";
+import { Board } from "@/components/board/Board";
+import { EngineLines, EngineStatusChip } from "@/components/game/EngineLines";
+import { EvalBar } from "@/components/game/EvalBar";
+import { EvalGraph } from "@/components/game/EvalGraph";
+import { Workspace } from "@/components/layout/Workspace";
+import { useUi } from "@/components/providers/AppProviders";
+import { Modal, Switch } from "@/components/ui/controls";
+import { Icon } from "@/components/ui/Icon";
+import { formatMove } from "@/core/chess/notation";
+import { pgnDate, parsePgn, type PgnHeaders } from "@/core/chess/pgn";
+import {
+  START_FEN,
+  findKing,
+  isValidFen,
+  legalTargets,
+  turnOf,
+  uciLineToSan,
+} from "@/core/chess/position";
+import type { Color, GameResult, MoveInput } from "@/core/chess/types";
+import { opposite } from "@/core/chess/types";
+import { engine } from "@/engine/client";
+import {
+  QUALITY_LABEL,
+  describeScore,
+  formatScore,
+  judgeMove,
+  moveAccuracy,
+  type MoveJudgement,
+} from "@/engine/eval";
+import { evaluatePosition, getCachedEval, terminalScore, type PositionEval } from "@/engine/review";
+import type { Score } from "@/engine/uci";
+import { outcomeOfFen } from "@/core/chess/position";
+import { useAnalysis, useEngineSnapshot } from "@/hooks/useAnalysis";
+import { useNavKeys, useShortcut } from "@/hooks/useShortcuts";
+import { useSettings } from "@/settings/store";
+import { gameRepository, storedFromParsed, type StoredGame } from "@/storage/games";
+import { copyText, downloadText, pickFile } from "@/utils/files";
+import { takeHandoff } from "@/utils/handoff";
+import { TreeMoveList } from "./TreeMoveList";
+
+interface Source {
+  title: string;
+  headers: PgnHeaders;
+  result: GameResult;
+  orientation: Color;
+  savedId?: string;
+}
+
+const FREE_SOURCE: Source = {
+  title: "Posição livre",
+  headers: { Event: "Análise VANTA CHESS", Site: "VANTA CHESS" },
+  result: "*",
+  orientation: "w",
+};
+
+function looksLikeFen(t: string): boolean {
+  const s = t.trim();
+  return !s.includes("[") && s.split("/").length === 8 && s.split(/\s+/).length >= 2;
+}
+
+export function AnalysisView() {
+  const settings = useSettings();
+  const ui = useUi();
+  const params = useSearchParams();
+  const engineSnap = useEngineSnapshot();
+  const es = settings.engine;
+
+  const [tree, setTree] = useState<MoveTree>(() => createTree());
+  const [nodeId, setNodeId] = useState(ROOT);
+  const [source, setSource] = useState<Source>(FREE_SOURCE);
+  const [flip, setFlip] = useState(false);
+  const [engineOn, setEngineOn] = useState(es.autoAnalyze);
+  const [retry, setRetry] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [autoplay, setAutoplay] = useState(false);
+  const [evals, setEvals] = useState<Record<number, PositionEval>>({});
+  const [review, setReview] = useState<{ running: boolean; done: number; total: number } | null>(null);
+  const reviewSignal = useRef({ cancelled: false });
+
+  const node = tree.nodes[nodeId] ?? tree.nodes[ROOT];
+  const fen = node.fen;
+  const legal = useMemo(() => legalTargets(fen), [fen]);
+  const path = useMemo(() => pathTo(tree, node.id), [tree, node.id]);
+  const main = useMemo(() => mainline(tree), [tree]);
+  const orientation: Color = flip ? opposite(source.orientation) : source.orientation;
+
+  const analysis = useAnalysis(
+    fen,
+    engineOn,
+    { depth: es.analysisDepth, movetime: es.analysisMoveTime, multiPv: es.multiPv, hashMb: es.hashMb },
+    retry,
+  );
+  const terminalOutcome = analysis.terminal ? outcomeOfFen(fen) : null;
+  const cached = getCachedEval(fen, es.multiPv);
+  const topLine = analysis.lines[0] ?? cached?.lines[0];
+  const currentScore: Score | null = terminalOutcome
+    ? terminalScore(terminalOutcome)
+    : (topLine?.score ?? evals[node.id]?.score ?? null);
+
+  /* ─────── carregar partidas ─────── */
+  const loadGame = useCallback(
+    (p: { startFen: string; moves: import("@/core/chess/types").MoveRecord[]; headers: PgnHeaders; result: GameResult; title: string; orientation?: Color; savedId?: string }) => {
+      reviewSignal.current.cancelled = true;
+      const t = treeFromMoves(p.startFen, p.moves);
+      setTree(t);
+      setNodeId(ROOT);
+      setEvals({});
+      setReview(null);
+      setFlip(false);
+      setSource({ title: p.title, headers: p.headers, result: p.result, orientation: p.orientation ?? "w", savedId: p.savedId });
+    },
+    [],
+  );
+
+  const gameParam = params.get("game");
+  const fromHandoff = params.get("from") === "handoff";
+  useEffect(() => {
+    let alive = true;
+    const run = async () => {
+      if (gameParam) {
+        setLoading(true);
+        try {
+          const g = await gameRepository.get(gameParam);
+          if (!alive) return;
+          if (!g) {
+            ui.toast("Partida não encontrada no histórico.", "error");
+            return;
+          }
+          const parsed = parsePgn(g.pgn)[0];
+          if (!parsed) throw new Error("PGN inválido");
+          loadGame({
+            ...parsed,
+            title: `${g.white} × ${g.black}`,
+            orientation: g.playerColor ?? "w",
+            savedId: g.id,
+          });
+        } catch {
+          if (alive) ui.toast("Não foi possível abrir a partida.", "error");
+        } finally {
+          if (alive) setLoading(false);
+        }
+      } else if (fromHandoff) {
+        const pgn = takeHandoff();
+        if (!pgn || !alive) return;
+        const parsed = parsePgn(pgn)[0];
+        if (parsed) {
+          loadGame({
+            ...parsed,
+            title: `${parsed.headers.White ?? "Brancas"} × ${parsed.headers.Black ?? "Pretas"}`,
+            orientation: "w",
+          });
+          setNodeId(lastOfLine(treeFromMoves(parsed.startFen, parsed.moves), ROOT));
+        }
+      }
+    };
+    void run();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameParam, fromHandoff]);
+
+  /* ─────── navegação ─────── */
+  const goTo = useCallback(
+    (id: number, silent = false) => {
+      const n = tree.nodes[id];
+      if (!n) return;
+      setNodeId(id);
+      if (!silent && n.move) playSound(soundForMove(n.move));
+    },
+    [tree],
+  );
+  const stepBack = () => node.parent !== null && goTo(node.parent);
+  const stepForward = () => node.children[0] !== undefined && goTo(node.children[0]);
+
+  useNavKeys({
+    prev: stepBack,
+    next: stepForward,
+    first: () => goTo(ROOT, true),
+    last: () => goTo(lastOfLine(tree, node.id), true),
+    toggle: () => setAutoplay((a) => !a),
+  });
+  useShortcut("flip", () => setFlip((f) => !f));
+  useShortcut("toggleEngine", () => setEngineOn((e) => !e));
+
+  useEffect(() => {
+    if (!autoplay) return;
+    const id = setInterval(() => {
+      setNodeId((cur) => {
+        const next = tree.nodes[cur]?.children[0];
+        if (next === undefined) {
+          setAutoplay(false);
+          return cur;
+        }
+        const m = tree.nodes[next].move;
+        if (m) playSound(soundForMove(m));
+        return next;
+      });
+    }, 900);
+    return () => clearInterval(id);
+  }, [autoplay, tree]);
+
+  const onMove = useCallback(
+    (input: MoveInput) => {
+      const r = addMove(tree, node.id, input);
+      if (!r) return playSound("error");
+      setTree(r.tree);
+      setNodeId(r.id);
+      const m = r.tree.nodes[r.id].move;
+      if (m) playSound(soundForMove(m));
+    },
+    [tree, node.id],
+  );
+
+  const playUci = useCallback(
+    (uci: string) => {
+      const r = addUci(tree, node.id, uci);
+      if (!r) return;
+      setTree(r.tree);
+      setNodeId(r.id);
+      const m = r.tree.nodes[r.id].move;
+      if (m) playSound(soundForMove(m));
+    },
+    [tree, node.id],
+  );
+
+  /* ─────── revisão da partida ─────── */
+  const startReview = async () => {
+    if (main.length < 2) return;
+    const sig = { cancelled: false };
+    reviewSignal.current.cancelled = true;
+    reviewSignal.current = sig;
+    setEngineOn(false);
+    setReview({ running: true, done: 0, total: main.length });
+    try {
+      for (let i = 0; i < main.length; i++) {
+        if (sig.cancelled) break;
+        const id = main[i];
+        const ev = await evaluatePosition(
+          tree.nodes[id].fen,
+          { depth: es.reviewDepth, movetime: 2000, hashMb: es.hashMb },
+          sig,
+        );
+        if (!ev || sig.cancelled) break;
+        setEvals((prev) => ({ ...prev, [id]: ev }));
+        setReview({ running: true, done: i + 1, total: main.length });
+      }
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : "A revisão falhou.", "error");
+    }
+    setReview((r) => (r ? { ...r, running: false } : r));
+  };
+  const stopReview = () => {
+    reviewSignal.current.cancelled = true;
+    engine.stop();
+  };
+  useEffect(() => {
+    const sig = reviewSignal;
+    return () => {
+      sig.current.cancelled = true;
+    };
+  }, []);
+
+  const judgements = useMemo(() => {
+    const out: Record<number, MoveJudgement> = {};
+    for (const id of main) {
+      const n = tree.nodes[id];
+      if (n.parent === null || !n.move) continue;
+      const a = evals[n.parent];
+      const b = evals[id];
+      if (!a || !b) continue;
+      out[id] = judgeMove(a.score, b.score, n.move.color, n.move.uci, a.best);
+    }
+    return out;
+  }, [main, tree, evals]);
+
+  const quality = useCallback((id: number) => judgements[id]?.quality, [judgements]);
+  const reviewed = Object.keys(judgements).length > 0;
+
+  const summary = useMemo(() => {
+    const s = {
+      w: { acc: 0, n: 0, inaccuracy: 0, mistake: 0, blunder: 0 },
+      b: { acc: 0, n: 0, inaccuracy: 0, mistake: 0, blunder: 0 },
+    };
+    for (const id of main) {
+      const j = judgements[id];
+      const m = tree.nodes[id].move;
+      if (!j || !m) continue;
+      const side = s[m.color];
+      side.n += 1;
+      side.acc += moveAccuracy(j.loss);
+      if (j.quality === "inaccuracy" || j.quality === "mistake" || j.quality === "blunder") side[j.quality] += 1;
+    }
+    return s;
+  }, [main, tree, judgements]);
+
+  const critical = useMemo(
+    () => main.filter((id) => judgements[id] && (judgements[id].quality === "mistake" || judgements[id].quality === "blunder")),
+    [main, judgements],
+  );
+
+  const graphEvals = useMemo(() => main.map((id) => evals[id]?.score ?? null), [main, evals]);
+  const graphCurrent = Math.max(0, main.indexOf(node.id));
+
+  /* ─────── anotação do lance atual ─────── */
+  const myJudgement = judgements[node.id];
+  const parentJudgement = node.parent !== null ? judgements[node.parent] : undefined;
+  const bestForParent = node.parent !== null ? evals[node.parent]?.best : null;
+  const bestSanForParent =
+    node.parent !== null && bestForParent ? uciLineToSan(tree.nodes[node.parent].fen, [bestForParent], 1)[0] : null;
+  const opportunity =
+    parentJudgement && (parentJudgement.quality === "mistake" || parentJudgement.quality === "blunder")
+      ? (evals[node.id]?.best ?? analysis.lines[0]?.pv[0] ?? null)
+      : null;
+
+  /* ─────── ações ─────── */
+  const buildPgn = () =>
+    treeToPgn(
+      tree,
+      { ...source.headers, Date: source.headers.Date ?? pgnDate(Date.now()) },
+      source.result,
+    );
+
+  const doImport = (text: string) => {
+    const t = text.trim();
+    if (!t) return ui.toast("Cole um PGN ou uma FEN primeiro.", "error");
+    if (looksLikeFen(t)) {
+      if (!isValidFen(t)) return ui.toast("FEN inválida.", "error");
+      reviewSignal.current.cancelled = true;
+      setTree(createTree(t));
+      setNodeId(ROOT);
+      setEvals({});
+      setReview(null);
+      setSource({ ...FREE_SOURCE, orientation: turnOf(t) });
+      setImportOpen(false);
+      ui.toast("Posição carregada.", "success");
+      return;
+    }
+    const games = parsePgn(t);
+    if (games.length === 0) return ui.toast("Não foi possível ler esse PGN. Verifique o formato.", "error");
+    const g = games[0];
+    loadGame({ ...g, title: `${g.headers.White ?? "Brancas"} × ${g.headers.Black ?? "Pretas"}` });
+    setImportOpen(false);
+    setImportText("");
+    ui.toast(games.length > 1 ? `PGN carregado (1 de ${games.length} partidas).` : "PGN carregado.", "success");
+  };
+
+  const onFile = async () => {
+    const f = await pickFile(".pgn,.txt,text/plain");
+    if (!f) return;
+    try {
+      setImportText(await f.text());
+    } catch {
+      ui.toast("Não foi possível ler o arquivo.", "error");
+    }
+  };
+
+  const saveToHistory = async () => {
+    const parsed = parsePgn(buildPgn())[0];
+    if (!parsed) return ui.toast("Nada para salvar: a linha principal está vazia.", "error");
+    try {
+      await gameRepository.save(storedFromParsed(parsed) as StoredGame);
+      ui.toast("Salvo no histórico.", "success");
+    } catch {
+      ui.toast("Falha ao salvar no histórico.", "error");
+    }
+  };
+
+  const isVariation = node.parent !== null && tree.nodes[node.parent].children[0] !== node.id;
+  const canDelete = node.id !== ROOT;
+
+  const sideInfo = (c: Color) => {
+    const h = source.headers;
+    const nm = c === "w" ? (h.White ?? "Brancas") : (h.Black ?? "Pretas");
+    const elo = c === "w" ? h.WhiteElo : h.BlackElo;
+    return { name: nm, elo };
+  };
+  const bar = (c: Color) => {
+    const i = sideInfo(c);
+    return (
+      <div className="player-strip">
+        <span
+          className="grid h-8 w-8 flex-none place-items-center rounded-lg text-xs font-semibold"
+          style={{
+            background: c === "w" ? "#ecebe6" : "#1a1b1d",
+            color: c === "w" ? "#1a1b1d" : "#ecebe6",
+            border: "1px solid var(--line)",
+          }}
+        >
+          {c === "w" ? "B" : "P"}
+        </span>
+        <span className="truncate text-sm font-medium">{i.name}</span>
+        {i.elo && <span className="num text-xs text-faint">{i.elo}</span>}
+        {summary[c].n > 0 && (
+          <span className="ml-auto text-xs text-dim">
+            Precisão <span className="num font-semibold text-ink">{Math.round(summary[c].acc / summary[c].n)}%</span>
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const arrows =
+    es.showBestArrow && engineOn && analysis.lines[0]?.pv[0]
+      ? (() => {
+          const u = analysis.lines[0].pv[0];
+          return [{ from: u.slice(0, 2), to: u.slice(2, 4) }];
+        })()
+      : [];
+
+  const engineError = analysis.error ?? (engineSnap.status === "error" ? engineSnap.error : null);
+  const searching = engineOn && !analysis.done && !analysis.terminal && !engineError;
+
+  const panel = (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 px-3 pb-4 pt-2 landscape-panel">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="eyebrow">Análise</p>
+          <h1 className="display mt-1 truncate text-[1.75rem] leading-none">{source.title}</h1>
+        </div>
+        <EngineStatusChip snapshot={engineSnap} searching={searching} />
+      </div>
+
+      {/* Motor */}
+      <section className="rounded-2xl bg-raised p-3" aria-label="Motor Stockfish">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-2">
+              <span className="num text-[1.75rem] font-semibold leading-none">
+                {currentScore ? formatScore(currentScore, es.evalUnit) : "—"}
+              </span>
+              {topLine && !terminalOutcome && (
+                <span className="num text-xs text-faint">
+                  profundidade {topLine.depth}
+                  {searching && " · analisando"}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 truncate text-xs text-dim">
+              {terminalOutcome
+                ? terminalOutcome.termination === "checkmate"
+                  ? "Xeque-mate"
+                  : "Posição de empate"
+                : currentScore
+                  ? describeScore(currentScore, es.evalUnit)
+                  : engineOn
+                    ? "Aguardando o motor…"
+                    : "Motor desligado"}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-faint">{engineOn ? "Ligado" : "Desligado"}</span>
+            <Switch checked={engineOn} onChange={setEngineOn} label="Ligar análise do Stockfish" />
+          </div>
+        </div>
+        {engineError && (
+          <div role="alert" className="mt-3 flex items-start gap-2 rounded-xl border border-danger/40 bg-danger/10 p-2.5 text-xs">
+            <Icon name="alert" size={16} className="mt-0.5 flex-none text-danger" />
+            <div>
+              <p>{engineError}</p>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline mt-2"
+                onClick={() => {
+                  engine.reset();
+                  setRetry((r) => r + 1);
+                }}
+              >
+                <Icon name="refresh" size={16} /> Tentar novamente
+              </button>
+            </div>
+          </div>
+        )}
+        {es.showEngineLines && analysis.lines.length > 0 && (
+          <div className="mt-2">
+            <EngineLines fen={fen} lines={analysis.lines} unit={es.evalUnit} onPlay={playUci} />
+          </div>
+        )}
+        {engineOn && engineSnap.status === "loading" && (
+          <p className="mt-2 flex items-center gap-2 text-xs text-dim">
+            <span className="spinner" /> Carregando o Stockfish (≈2 MB)…
+          </p>
+        )}
+        {(myJudgement || opportunity) && (
+          <div className="mt-2 rounded-xl bg-elev px-3 py-2 text-xs leading-relaxed">
+            {myJudgement && node.move && (
+              <p>
+                <span className={`font-semibold q-${myJudgement.quality}`}>{QUALITY_LABEL[myJudgement.quality]}</span>
+                {myJudgement.quality !== "best" && myJudgement.quality !== "good" && bestSanForParent && (
+                  <>
+                    {" "}
+                    — o melhor era{" "}
+                    <button type="button" className="font-semibold text-accent underline-offset-2 hover:underline" onClick={() => {
+                      const r = node.parent !== null && bestForParent ? addUci(tree, node.parent, bestForParent) : null;
+                      if (r) {
+                        setTree(r.tree);
+                        setNodeId(r.id);
+                      }
+                    }}>
+                      {bestSanForParent}
+                    </button>
+                    .
+                  </>
+                )}
+              </p>
+            )}
+            {opportunity && (
+              <p className="mt-0.5">
+                <span className="font-semibold text-ok">Oportunidade</span> — o adversário errou. Melhor lance:{" "}
+                <button type="button" className="font-semibold text-accent hover:underline" onClick={() => playUci(opportunity)}>
+                  {uciLineToSan(fen, [opportunity], 1)[0] ?? opportunity}
+                </button>
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Lances */}
+      <section className="flex min-h-[9rem] flex-1 flex-col rounded-2xl bg-raised" aria-label="Lances">
+        <div className="min-h-0 flex-1" style={{ minHeight: "9rem" }}>
+          <TreeMoveList
+            tree={tree}
+            current={node.id}
+            onSelect={goTo}
+            notation={settings.gameplay.notation}
+            quality={quality}
+          />
+        </div>
+        {(isVariation || canDelete) && node.move && (
+          <div className="flex items-center gap-1.5 border-t border-line px-2 py-1.5 text-xs text-dim">
+            <Icon name="branch" size={14} />
+            <span className="mr-auto truncate">{formatMove(node.move, settings.gameplay.notation)}</span>
+            {isVariation && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTree(promoteVariation(tree, node.id))}>
+                Tornar principal
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                const parent = node.parent as number;
+                setTree(removeNode(tree, node.id));
+                setNodeId(parent);
+              }}
+            >
+              <Icon name="trash" size={14} /> Excluir daqui
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* navegação */}
+      <div className="flex items-center justify-between gap-1">
+        <button type="button" className="btn btn-ghost btn-icon" onClick={() => goTo(ROOT, true)} disabled={node.id === ROOT} aria-label="Início" title="Início (Home)">
+          <Icon name="first" />
+        </button>
+        <button type="button" className="btn btn-ghost btn-icon" onClick={stepBack} disabled={node.parent === null} aria-label="Lance anterior" title="Anterior (←)">
+          <Icon name="left" />
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline btn-icon"
+          onClick={() => setAutoplay((a) => !a)}
+          aria-label={autoplay ? "Pausar reprodução" : "Reproduzir"}
+          title="Reproduzir (Espaço)"
+          aria-pressed={autoplay}
+        >
+          <Icon name={autoplay ? "pause" : "play"} size={18} />
+        </button>
+        <button type="button" className="btn btn-ghost btn-icon" onClick={stepForward} disabled={node.children.length === 0} aria-label="Próximo lance" title="Próximo (→)">
+          <Icon name="right" />
+        </button>
+        <button type="button" className="btn btn-ghost btn-icon" onClick={() => goTo(lastOfLine(tree, node.id), true)} disabled={node.children.length === 0} aria-label="Fim da linha" title="Fim (End)">
+          <Icon name="last" />
+        </button>
+      </div>
+
+      {/* revisão */}
+      {review && (
+        <section className="rounded-2xl bg-raised p-3" aria-label="Revisão da partida">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-sm font-medium">Revisão da partida</span>
+            {review.running ? (
+              <button type="button" className="btn btn-sm btn-outline" onClick={stopReview}>
+                <Icon name="stop" size={14} /> Interromper
+              </button>
+            ) : (
+              <span className="text-xs text-faint">
+                {review.done}/{review.total} posições
+              </span>
+            )}
+          </div>
+          {review.running && (
+            <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-elev">
+              <div className="h-full bg-accent transition-[width]" style={{ width: `${(review.done / review.total) * 100}%` }} />
+            </div>
+          )}
+          <EvalGraph
+            evals={graphEvals}
+            current={graphCurrent}
+            onSelect={(i) => main[i] !== undefined && goTo(main[i], true)}
+            quality={(i) => quality(main[i])}
+          />
+          {reviewed && (
+            <>
+              <div className="mt-3 grid grid-cols-3 gap-y-1 text-xs">
+                <span />
+                <span className="text-center text-faint">Brancas</span>
+                <span className="text-center text-faint">Pretas</span>
+                {(
+                  [
+                    ["Imprecisões", "inaccuracy", "q-inaccuracy"],
+                    ["Erros", "mistake", "q-mistake"],
+                    ["Erros graves", "blunder", "q-blunder"],
+                  ] as const
+                ).map(([label, k, cls]) => (
+                  <div key={k} className="contents">
+                    <span className="text-dim">{label}</span>
+                    <span className={`num text-center font-semibold ${summary.w[k] ? cls : "text-faint"}`}>{summary.w[k]}</span>
+                    <span className={`num text-center font-semibold ${summary.b[k] ? cls : "text-faint"}`}>{summary.b[k]}</span>
+                  </div>
+                ))}
+              </div>
+              {critical.length > 0 && (
+                <div className="mt-3">
+                  <p className="eyebrow mb-1">Momentos críticos</p>
+                  <ul className="flex flex-col">
+                    {critical.slice(0, 8).map((id) => {
+                      const n = tree.nodes[id];
+                      const j = judgements[id];
+                      const best = evals[n.parent as number]?.best;
+                      const bestSan = best ? uciLineToSan(tree.nodes[n.parent as number].fen, [best], 1)[0] : null;
+                      return (
+                        <li key={id}>
+                          <button type="button" className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-elev" onClick={() => goTo(id, true)}>
+                            <span className="num w-8 flex-none text-faint">{n.move && `${Math.ceil(n.move.ply / 2)}${n.move.color === "w" ? "." : "…"}`}</span>
+                            <span className="font-medium">{n.move && formatMove(n.move, settings.gameplay.notation)}</span>
+                            <span className={`q-${j.quality}`}>{QUALITY_LABEL[j.quality]}</span>
+                            {bestSan && <span className="ml-auto text-faint">melhor: {bestSan}</span>}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
+      {/* ações */}
+      <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6 landscape-grid">
+        <button type="button" className="btn btn-outline btn-sm" onClick={() => setFlip((f) => !f)} title="Girar tabuleiro (F)">
+          <Icon name="flip" size={16} /> Girar
+        </button>
+        <button type="button" className="btn btn-outline btn-sm" onClick={() => setImportOpen(true)}>
+          <Icon name="upload" size={16} /> Importar
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline btn-sm"
+          disabled={main.length < 2 || !!review?.running}
+          onClick={() => void startReview()}
+          title="Avalia todas as posições da linha principal com o Stockfish"
+        >
+          <Icon name="sparkle" size={16} /> Revisar
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline btn-sm"
+          onClick={async () => {
+            const ok = await copyText(buildPgn());
+            ui.toast(ok ? "PGN copiado" : "Falha ao copiar", ok ? "success" : "error");
+          }}
+        >
+          <Icon name="copy" size={16} /> PGN
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline btn-sm"
+          onClick={async () => {
+            const ok = await copyText(fen);
+            ui.toast(ok ? "FEN copiada" : "Falha ao copiar", ok ? "success" : "error");
+          }}
+        >
+          <Icon name="copy" size={16} /> FEN
+        </button>
+        <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadText("vanta-analise.pgn", buildPgn(), "application/x-chess-pgn")}>
+          <Icon name="download" size={16} /> Baixar
+        </button>
+        {!source.savedId && main.length > 1 && (
+          <button type="button" className="btn btn-outline btn-sm col-span-3 sm:col-span-6" onClick={() => void saveToHistory()}>
+            <Icon name="history" size={16} /> Salvar no histórico
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  const lastMove = node.move ? { from: node.move.from, to: node.move.to } : null;
+  const check = node.move?.check ? findKing(fen, turnOf(fen)) : null;
+
+  return (
+    <>
+      <Workspace
+        side={settings.interface.panelSide}
+        top={bar(opposite(orientation))}
+        bottom={bar(orientation)}
+        evalBar={es.showEvalBar ? <EvalBar score={currentScore} orientation={orientation} unit={es.evalUnit} /> : undefined}
+        board={
+          <div className="relative">
+            <Board
+              fen={fen}
+              orientation={orientation}
+              legalMoves={legal}
+              movableColor="both"
+              onMove={onMove}
+              onInvalid={() => playSound("error")}
+              lastMove={lastMove}
+              checkSquare={check}
+              arrows={arrows}
+              label="Tabuleiro de análise"
+            />
+            {loading && (
+              <div className="absolute inset-0 z-50 grid place-items-center bg-bg/60">
+                <span className="spinner" />
+              </div>
+            )}
+          </div>
+        }
+        panel={<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{panel}</div>}
+      />
+      <Modal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Importar para análise"
+        footer={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => setImportOpen(false)}>
+              Cancelar
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => doImport(importText)}>
+              Carregar
+            </button>
+          </>
+        }
+      >
+        <p className="mb-3 text-sm text-dim">Cole um PGN (a linha principal é carregada) ou uma posição em FEN.</p>
+        <textarea
+          className="input num h-48 text-[0.8125rem]"
+          placeholder={'[Event "…"]\n\n1. e4 e5 2. Nf3 …\n\nou uma FEN: ' + START_FEN}
+          value={importText}
+          onChange={(e) => setImportText(e.target.value)}
+          aria-label="Texto PGN ou FEN"
+        />
+        <button type="button" className="btn btn-outline btn-sm mt-2" onClick={() => void onFile()}>
+          <Icon name="file" size={16} /> Escolher arquivo .pgn
+        </button>
+      </Modal>
+    </>
+  );
+}
+
