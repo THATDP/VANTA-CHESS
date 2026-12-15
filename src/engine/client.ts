@@ -1,4 +1,5 @@
 import { turnOf } from "@/core/chess/position";
+import { publicAssetPath } from "@/utils/publicPath";
 import type { UciOptions } from "./levels";
 import { parseBestMove, parseInfo, type InfoLine } from "./uci";
 
@@ -52,8 +53,8 @@ interface Waiter {
  * ou o carregamento do WASM falha.
  */
 const SOURCES = [
-  { url: "/engine/stockfish.js", backend: "wasm" as const },
-  { url: "/engine/stockfish-asm.js", backend: "asm" as const },
+  { url: publicAssetPath("/engine/stockfish.js"), backend: "wasm" as const },
+  { url: publicAssetPath("/engine/stockfish-asm.js"), backend: "asm" as const },
 ];
 
 const IDLE_TERMINATE_MS = 120_000;

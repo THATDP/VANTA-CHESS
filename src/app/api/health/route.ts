@@ -1,13 +1,7 @@
-import { db } from "@/db";
-import { sql } from "drizzle-orm";
-
-export const dynamic = "force-dynamic";
+// GitHub Pages is a static host: this route is emitted as a static health file.
+// The online backend health is checked against Supabase by the online client.
+export const dynamic = "force-static";
 
 export async function GET() {
-  try {
-    await db.execute(sql`select 1`);
-    return Response.json({ ok: true });
-  } catch {
-    return Response.json({ ok: false }, { status: 500 });
-  }
+  return Response.json({ ok: true, runtime: "static" });
 }

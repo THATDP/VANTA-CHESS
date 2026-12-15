@@ -1,0 +1,4 @@
+project_id = "uphhtcdhwppzoscdovzq"
+
+[functions.vanta-online]
+verify_jwt = false

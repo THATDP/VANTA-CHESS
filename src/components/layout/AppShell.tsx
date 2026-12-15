@@ -16,6 +16,7 @@ interface NavItem {
 const NAV: NavItem[] = [
   { href: "/", label: "Início", icon: "home" },
   { href: "/play", label: "Jogar", icon: "play" },
+  { href: "/online", label: "Online", short: "Online", icon: "users" },
   { href: "/analysis", label: "Análise", icon: "analysis" },
   { href: "/history", label: "Histórico", icon: "history" },
   { href: "/customize", label: "Personalização", short: "Estilo", icon: "palette" },

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { AppProviders } from "@/components/providers/AppProviders";
 import { AppShell } from "@/components/layout/AppShell";
 import { THEME_BOOT_SCRIPT } from "@/customization/applyAppearance";
+import { publicAssetPath } from "@/utils/publicPath";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -24,7 +25,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="pt-BR" data-theme="dark" data-density="comfortable" data-motion="on" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
-        <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+        <link rel="icon" href={publicAssetPath("/icon.svg")} type="image/svg+xml" />
       </head>
       <body>
         <AppProviders>

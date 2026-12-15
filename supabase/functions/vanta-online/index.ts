@@ -1,0 +1,959 @@
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.120.0";
+import { Chess, type Square as ChessSquare } from "npm:chess.js@1.4.0";
+
+const ENV = typeof Deno !== "undefined" ? Deno.env : { get: (_name: string) => undefined };
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Max-Age": "86400",
+};
+const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MOVE_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+const DISPLAY_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+const GUEST_EMAIL_DOMAIN = "@guests.vantachess.invalid";
+const PLAYER_EMAIL_DOMAIN = "@players.vantachess.invalid";
+
+type GameResult = "1-0" | "0-1" | "1/2-1/2" | "*";
+type Termination = "checkmate" | "stalemate" | "insufficient-material" | "threefold-repetition" | "fifty-move";
+
+export interface StoredMoveForReplay {
+  uci: string;
+  fen?: string;
+  ply?: number;
+}
+
+export interface ValidatedMove {
+  ply: number;
+  san: string;
+  uci: string;
+  from: string;
+  to: string;
+  color: "w" | "b";
+  piece: string;
+  captured?: string;
+  promotion?: string;
+  flags: string;
+  fen: string;
+  check: boolean;
+  checkmate: boolean;
+}
+
+export function normalizeUsername(input: string): string {
+  return input.trim().toLowerCase();
+}
+
+export function isValidUsername(input: string): boolean {
+  return USERNAME_RE.test(input.trim());
+}
+
+export function usernameEmail(input: string): string {
+  return `${normalizeUsername(input)}${PLAYER_EMAIL_DOMAIN}`;
+}
+
+export function isValidDisplayName(input: string): boolean {
+  if (DISPLAY_CONTROL_RE.test(input)) return false;
+  const value = input.trim().replace(/\s+/g, " ");
+  return value.length >= 2 && value.length <= 24;
+}
+
+export function validatedOutcome(chess: Chess): { result: GameResult; termination: Termination | null } {
+  if (chess.isCheckmate()) return { result: chess.turn() === "w" ? "0-1" : "1-0", termination: "checkmate" };
+  if (chess.isStalemate()) return { result: "1/2-1/2", termination: "stalemate" };
+  if (chess.isInsufficientMaterial()) return { result: "1/2-1/2", termination: "insufficient-material" };
+  if (chess.isThreefoldRepetition()) return { result: "1/2-1/2", termination: "threefold-repetition" };
+  if (chess.isDrawByFiftyMoves()) return { result: "1/2-1/2", termination: "fifty-move" };
+  return { result: "*", termination: null };
+}
+
+export function replayGame(startFen: string, storedMoves: readonly StoredMoveForReplay[]): {
+  chess: Chess;
+  moves: ValidatedMove[];
+} {
+  const chess = new Chess(startFen);
+  const moves: ValidatedMove[] = [];
+  for (let index = 0; index < storedMoves.length; index += 1) {
+    const stored = storedMoves[index];
+    if (!MOVE_RE.test(stored.uci) || (stored.ply !== undefined && stored.ply !== index + 1)) {
+      throw new Error("Stored move sequence is invalid.");
+    }
+    const move = chess.move({
+      from: stored.uci.slice(0, 2) as ChessSquare,
+      to: stored.uci.slice(2, 4) as ChessSquare,
+      promotion: (stored.uci[4] as "q" | "r" | "b" | "n" | undefined) || undefined,
+    });
+    const fen = chess.fen();
+    if (stored.fen && stored.fen !== fen) throw new Error("Stored position does not match replayed moves.");
+    moves.push({
+      ply: index + 1,
+      san: move.san,
+      uci: `${move.from}${move.to}${move.promotion ?? ""}`,
+      from: move.from,
+      to: move.to,
+      color: move.color,
+      piece: move.piece,
+      captured: move.captured,
+      promotion: move.promotion,
+      flags: move.flags,
+      fen,
+      check: move.san.includes("+") || move.san.includes("#"),
+      checkmate: move.san.includes("#"),
+    });
+  }
+  return { chess, moves };
+}
+
+export function pgnForGame(options: {
+  white: string;
+  black: string;
+  startedAt: string | null;
+  initialMs: number;
+  incrementMs: number;
+  sans: readonly string[];
+  result: GameResult;
+}): string {
+  const date = options.startedAt ? new Date(options.startedAt) : new Date();
+  const dateText = `${date.getUTCFullYear()}.${String(date.getUTCMonth() + 1).padStart(2, "0")}.${String(date.getUTCDate()).padStart(2, "0")}`;
+  const timeControl = options.initialMs > 0
+    ? `${Math.floor(options.initialMs / 1000)}+${Math.floor(options.incrementMs / 1000)}`
+    : "-";
+  const escape = (value: string) => value.replace(/[\r\n]/g, " ").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const headers = [
+    ["Event", "VANTA CHESS · Online"],
+    ["Site", "VANTA CHESS"],
+    ["Date", dateText],
+    ["Round", "-"],
+    ["White", options.white],
+    ["Black", options.black],
+    ["TimeControl", timeControl],
+    ["Result", options.result],
+    ["Annotator", "VANTA CHESS"],
+  ].map(([key, value]) => `[${key} "${escape(value)}"]`);
+  const movetext = options.sans.map((san, index) =>
+    index % 2 === 0 ? `${Math.floor(index / 2) + 1}. ${san}` : san,
+  ).join(" ");
+  return `${headers.join("\n")}\n\n${movetext ? `${movetext} ` : ""}${options.result}\n`;
+}
+
+interface Services {
+  admin: SupabaseClient;
+  publicClient: SupabaseClient;
+  authClient: SupabaseClient;
+}
+
+function services(): Services {
+  const url = ENV.get("SUPABASE_URL");
+  const serviceKey = ENV.get("SUPABASE_SERVICE_ROLE_KEY") ?? ENV.get("SUPABASE_SECRET_KEY");
+  const publicKey = ENV.get("SUPABASE_ANON_KEY") ?? ENV.get("SUPABASE_PUBLISHABLE_KEY");
+  if (!url || !serviceKey || !publicKey) throw new Error("Supabase function environment is incomplete.");
+  return {
+    admin: createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } }),
+    publicClient: createClient(url, publicKey, { auth: { persistSession: false, autoRefreshToken: false } }),
+    authClient: createClient(url, publicKey, { auth: { persistSession: false, autoRefreshToken: false } }),
+  };
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...CORS_HEADERS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+function failure(status: number, code: string, message: string): Response {
+  return jsonResponse({ error: message, code }, status);
+}
+
+function uuid(value: unknown): string | null {
+  return typeof value === "string" && UUID_RE.test(value) ? value : null;
+}
+
+function boundedString(value: unknown, min: number, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text.length >= min && text.length <= max ? text : null;
+}
+
+function passwordValue(value: unknown): string | null {
+  return typeof value === "string" && value.length >= 8 && value.length <= 72 ? value : null;
+}
+
+function timeControlValue(body: Record<string, unknown>): { initialMs: number; incrementMs: number } | null {
+  const initialMs = Number(body.initialMs);
+  const incrementMs = Number(body.incrementMs);
+  const allowed = new Set(["0:0", "60000:0", "180000:0", "180000:2000", "300000:0", "600000:0", "900000:10000", "1800000:0"]);
+  if (!Number.isInteger(initialMs) || !Number.isInteger(incrementMs) || !allowed.has(`${initialMs}:${incrementMs}`)) return null;
+  return { initialMs, incrementMs };
+}
+
+function passwordSecret(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function clientIpBucket(request: Request): Promise<string> {
+  const address = request.headers.get("cf-connecting-ip")
+    ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
+    ?? "unknown";
+  return `ip:${await sha256(address)}`;
+}
+
+async function consumeLimit(admin: SupabaseClient, bucket: string, max: number, windowMs: number): Promise<boolean> {
+  const { data, error } = await admin.rpc("vanta_consume_rate_limit", {
+    p_bucket_key: bucket,
+    p_limit: max,
+    p_window_ms: windowMs,
+  });
+  if (error) throw new Error("Rate-limit check failed.");
+  return data === true;
+}
+
+async function identityFromRequest(request: Request, authClient: SupabaseClient) {
+  const authorization = request.headers.get("authorization") ?? "";
+  const token = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!token || token.length > 4096) return null;
+  const { data, error } = await authClient.auth.getUser(token);
+  return error ? null : data.user;
+}
+
+async function requireProfile(admin: SupabaseClient, userId: string) {
+  const { data, error } = await admin
+    .from("profiles")
+    .select("id,is_guest,username,username_normalized,display_name,display_name_key,avatar_url,bio,created_at,wins,losses,draws")
+    .eq("id", userId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return data;
+}
+
+function sessionPayload(session: { access_token: string; refresh_token: string; expires_in?: number; expires_at?: number } | null) {
+  if (!session) return null;
+  return {
+    access_token: session.access_token,
+    refresh_token: session.refresh_token,
+    expires_in: session.expires_in ?? 3600,
+    expires_at: session.expires_at ?? undefined,
+  };
+}
+
+async function signInSession(publicClient: SupabaseClient, email: string, password: string) {
+  const { data, error } = await publicClient.auth.signInWithPassword({ email, password });
+  if (error || !data.session) return null;
+  return sessionPayload(data.session);
+}
+
+function isNameConflict(message: string): boolean {
+  return /already|duplicate|unique|vanta_name|username|display.name/i.test(message);
+}
+
+async function nameIsTaken(admin: SupabaseClient, candidates: readonly string[], exceptUserId?: string): Promise<boolean> {
+  const names = [...new Set(candidates.map((name) => name.trim().replace(/\s+/g, " ").toLowerCase()).filter(Boolean))];
+  if (!names.length) return false;
+  const { data, error } = await admin
+    .from("profile_names")
+    .select("normalized_name,user_id")
+    .in("normalized_name", names);
+  if (error) throw new Error("Profile name availability check failed.");
+  return (data ?? []).some((entry) => entry.user_id !== exceptUserId);
+}
+
+async function createGuest(request: Request, body: Record<string, unknown>, svc: Services): Promise<Response> {
+  const displayName = boundedString(body.displayName, 2, 24);
+  if (!displayName || !isValidDisplayName(displayName)) return failure(400, "invalid_display_name", "Escolha um nome de exibição com 2 a 24 caracteres.");
+  const ip = await clientIpBucket(request);
+  if (!await consumeLimit(svc.admin, `guest:${ip}`, 6, 15 * 60 * 1000)) {
+    return failure(429, "rate_limited", "Limite de sessões convidadas atingido. Tente novamente mais tarde.");
+  }
+  if (await nameIsTaken(svc.admin, [displayName])) return failure(409, "name_taken", "Esse nome de exibição já está em uso.");
+
+  const email = `g${crypto.randomUUID().replaceAll("-", "")}${GUEST_EMAIL_DOMAIN}`;
+  const password = passwordSecret();
+  const { data, error } = await svc.admin.auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+    app_metadata: { vanta_identity: "guest" },
+    user_metadata: { display_name: displayName },
+  });
+  if (error || !data.user) {
+    if (error && isNameConflict(error.message)) return failure(409, "name_taken", "Esse nome de exibição já está em uso.");
+    console.error("[vanta-online] guest provisioning failed", error?.status ?? "unknown");
+    return failure(503, "guest_unavailable", "Não foi possível iniciar a sessão convidada agora.");
+  }
+  const session = await signInSession(svc.publicClient, email, password);
+  if (!session) {
+    await svc.admin.auth.admin.deleteUser(data.user.id).catch(() => undefined);
+    return failure(503, "session_unavailable", "A sessão não pôde ser iniciada. Tente novamente.");
+  }
+  return jsonResponse({ session, identity: "guest" });
+}
+
+async function registerAccount(request: Request, body: Record<string, unknown>, svc: Services): Promise<Response> {
+  const rawUsername = boundedString(body.username, 3, 20);
+  const username = rawUsername ? normalizeUsername(rawUsername) : "";
+  const displayName = boundedString(body.displayName, 2, 24) ?? rawUsername ?? "";
+  const password = passwordValue(body.password);
+  if (!rawUsername || !isValidUsername(rawUsername) || !password || !isValidDisplayName(displayName)) {
+    return failure(400, "invalid_registration", "Confira o nome de usuário (3–20 caracteres), o nome de exibição e a senha (mínimo 8 caracteres).");
+  }
+  const ip = await clientIpBucket(request);
+  const nameHash = await sha256(username);
+  if (!await consumeLimit(svc.admin, `register:${ip}`, 5, 60 * 60 * 1000)
+      || !await consumeLimit(svc.admin, `register-name:${nameHash}`, 3, 60 * 60 * 1000)) {
+    return failure(429, "rate_limited", "Muitas tentativas de cadastro. Tente novamente mais tarde.");
+  }
+  if (await nameIsTaken(svc.admin, [username, displayName])) {
+    return failure(409, "identity_taken", "Nome de usuário ou de exibição indisponível.");
+  }
+
+  const { data, error } = await svc.admin.auth.admin.createUser({
+    email: usernameEmail(username),
+    password,
+    email_confirm: true,
+    app_metadata: { vanta_identity: "registered" },
+    user_metadata: { username: rawUsername, display_name: displayName },
+  });
+  if (error || !data.user) {
+    if (error && isNameConflict(error.message)) return failure(409, "identity_taken", "Nome de usuário ou de exibição indisponível.");
+    console.error("[vanta-online] account provisioning failed", error?.status ?? "unknown");
+    return failure(503, "registration_unavailable", "Não foi possível criar a conta agora.");
+  }
+
+  const session = await signInSession(svc.publicClient, usernameEmail(username), password);
+  if (!session) {
+    return jsonResponse({
+      accountCreated: true,
+      session: null,
+      message: "Conta criada. Entre com seu nome de usuário e senha para continuar.",
+    }, 201);
+  }
+  return jsonResponse({ session, identity: "registered" }, 201);
+}
+
+async function convertGuest(request: Request, body: Record<string, unknown>, svc: Services, userId: string): Promise<Response> {
+  const rawUsername = boundedString(body.username, 3, 20);
+  const username = rawUsername ? normalizeUsername(rawUsername) : "";
+  const displayName = boundedString(body.displayName, 2, 24) ?? rawUsername ?? "";
+  const password = passwordValue(body.password);
+  if (!rawUsername || !isValidUsername(rawUsername) || !password || !isValidDisplayName(displayName)) {
+    return failure(400, "invalid_registration", "Confira o nome de usuário, o nome de exibição e a senha (mínimo 8 caracteres).");
+  }
+  const profile = await requireProfile(svc.admin, userId);
+  if (!profile || profile.is_guest !== true) return failure(409, "not_guest", "Esta sessão já está vinculada a uma conta permanente.");
+  const ip = await clientIpBucket(request);
+  if (!await consumeLimit(svc.admin, `upgrade:${ip}`, 4, 60 * 60 * 1000)) {
+    return failure(429, "rate_limited", "Muitas tentativas. Tente novamente mais tarde.");
+  }
+  if (await nameIsTaken(svc.admin, [username, displayName], userId)) {
+    return failure(409, "identity_taken", "Nome de usuário ou de exibição indisponível.");
+  }
+
+  const { data: existing, error: userLookupError } = await svc.admin.auth.admin.getUserById(userId);
+  if (userLookupError || !existing.user) return failure(503, "identity_unavailable", "Não foi possível validar a sessão convidada.");
+  const { data, error } = await svc.admin.auth.admin.updateUserById(userId, {
+    email: usernameEmail(username),
+    password,
+    email_confirm: true,
+    app_metadata: { ...existing.user.app_metadata, vanta_identity: "registered" },
+    user_metadata: { ...existing.user.user_metadata, username: rawUsername, display_name: displayName },
+  });
+  if (error || !data.user) {
+    if (error && isNameConflict(error.message)) return failure(409, "identity_taken", "Nome de usuário ou de exibição indisponível.");
+    console.error("[vanta-online] guest conversion failed", error?.status ?? "unknown");
+    return failure(503, "conversion_unavailable", "Não foi possível converter a sessão agora.");
+  }
+
+  const session = await signInSession(svc.publicClient, usernameEmail(username), password);
+  return jsonResponse({ session, identity: "registered", converted: true });
+}
+
+function colorCode(value: unknown): "w" | "b" | null {
+  if (value === "white") return "w";
+  if (value === "black") return "b";
+  if (value === "random") return Math.random() < 0.5 ? "w" : "b";
+  return null;
+}
+
+async function gameSnapshot(admin: SupabaseClient, gameId: string, userId: string) {
+  const { data, error } = await admin.rpc("vanta_game_snapshot", { p_game_id: gameId, p_user_id: userId });
+  if (error || !data || typeof data !== "object") throw new Error("Game snapshot unavailable.");
+  const raw = data as Record<string, unknown>;
+  const ids = [raw.white_player_id, raw.black_player_id].filter((value): value is string => typeof value === "string");
+  const profileMap = new Map<string, Record<string, unknown>>();
+  if (ids.length) {
+    const { data: profileRows, error: profileError } = await admin
+      .from("profiles")
+      .select("id,is_guest,username,display_name,avatar_url,bio,created_at,wins,losses,draws")
+      .in("id", ids);
+    if (profileError) throw new Error("Player profiles unavailable.");
+    for (const profile of profileRows ?? []) profileMap.set(profile.id, profile as Record<string, unknown>);
+  }
+  const serverNowMs = Date.parse(String(raw.server_now ?? "")) || Date.now();
+  const player = (id: unknown, seen: unknown) => {
+    if (typeof id !== "string") return null;
+    const profile = profileMap.get(id);
+    const seenAt = typeof seen === "string" ? Date.parse(seen) : 0;
+    return {
+      id,
+      isGuest: profile?.is_guest === true,
+      username: typeof profile?.username === "string" ? profile.username : null,
+      name: typeof profile?.display_name === "string" ? profile.display_name : "Jogador",
+      avatarUrl: typeof profile?.avatar_url === "string" ? profile.avatar_url : null,
+      online: seenAt > 0 && serverNowMs - seenAt <= 30_000,
+    };
+  };
+  const moves = (Array.isArray(raw.moves) ? raw.moves : []).map((item) => {
+    const move = item as Record<string, unknown>;
+    const ply = Number(move.ply);
+    return {
+      ply,
+      san: String(move.san),
+      uci: String(move.uci),
+      from: String(move.from),
+      to: String(move.to),
+      color: (ply % 2 === 1 ? "w" : "b") as "w" | "b",
+      piece: String(move.piece),
+      ...(typeof move.captured === "string" ? { captured: move.captured } : {}),
+      ...(typeof move.promotion === "string" ? { promotion: move.promotion } : {}),
+      flags: String(move.flags ?? ""),
+      fen: String(move.fen),
+      check: String(move.san).includes("+") || String(move.san).includes("#"),
+      checkmate: String(move.san).includes("#"),
+      actorId: String(move.actor_id),
+    };
+  });
+  return {
+    id: String(raw.id),
+    isPublic: raw.is_public === true,
+    inviteCode: typeof raw.invite_code === "string" ? raw.invite_code : null,
+    status: String(raw.status),
+    createdBy: String(raw.created_by),
+    createdByColor: String(raw.created_by_color),
+    whitePlayerId: typeof raw.white_player_id === "string" ? raw.white_player_id : null,
+    blackPlayerId: typeof raw.black_player_id === "string" ? raw.black_player_id : null,
+    white: player(raw.white_player_id, raw.white_seen_at),
+    black: player(raw.black_player_id, raw.black_seen_at),
+    startFen: String(raw.start_fen),
+    fen: String(raw.fen),
+    turn: String(raw.turn),
+    ply: Number(raw.ply),
+    pgn: String(raw.pgn ?? ""),
+    result: String(raw.result),
+    termination: typeof raw.termination === "string" ? raw.termination : null,
+    initialMs: Number(raw.initial_ms),
+    incrementMs: Number(raw.increment_ms),
+    whiteMs: Number(raw.white_ms),
+    blackMs: Number(raw.black_ms),
+    clockRunningColor: typeof raw.clock_running_color === "string" ? raw.clock_running_color : null,
+    clockStartedAt: typeof raw.clock_started_at === "string" ? raw.clock_started_at : null,
+    drawOfferedBy: typeof raw.draw_offered_by === "string" ? raw.draw_offered_by : null,
+    version: Number(raw.version),
+    createdAt: String(raw.created_at),
+    startedAt: typeof raw.started_at === "string" ? raw.started_at : null,
+    endedAt: typeof raw.ended_at === "string" ? raw.ended_at : null,
+    serverNowMs,
+    moves,
+  };
+}
+
+async function publicLobbies(admin: SupabaseClient) {
+  const { data, error } = await admin
+    .from("games")
+    .select("id,created_at,created_by,created_by_color,white_player_id,black_player_id,initial_ms,increment_ms,ply")
+    .eq("is_public", true)
+    .eq("status", "waiting")
+    .order("created_at", { ascending: true })
+    .limit(30);
+  if (error) throw new Error("Public lobby unavailable.");
+  const ids = [...new Set((data ?? []).map((game) => game.created_by as string))];
+  const profiles = ids.length
+    ? await admin.from("profiles").select("id,display_name,is_guest").in("id", ids)
+    : { data: [], error: null };
+  if (profiles.error) throw new Error("Lobby profiles unavailable.");
+  const profileMap = new Map((profiles.data ?? []).map((profile) => [profile.id, profile]));
+  return (data ?? []).map((game) => ({
+    id: game.id,
+    createdAt: game.created_at,
+    creatorName: profileMap.get(game.created_by)?.display_name ?? "Jogador",
+    creatorIsGuest: profileMap.get(game.created_by)?.is_guest ?? false,
+    color: game.created_by_color,
+    initialMs: game.initial_ms,
+    incrementMs: game.increment_ms,
+    ply: game.ply,
+  }));
+}
+
+function pgnForSnapshot(game: Record<string, unknown>, moveSans: readonly string[], result: GameResult, white: string, black: string) {
+  return pgnForGame({
+    white,
+    black,
+    startedAt: typeof game.started_at === "string" ? game.started_at : null,
+    initialMs: Number(game.initial_ms),
+    incrementMs: Number(game.increment_ms),
+    sans: moveSans,
+    result,
+  });
+}
+
+async function startPrivateGame(body: Record<string, unknown>, admin: SupabaseClient, userId: string): Promise<Response> {
+  const tc = timeControlValue(body);
+  const color = colorCode(body.color);
+  if (!tc || !color) return failure(400, "invalid_game_setup", "Controle de tempo ou cor inválidos.");
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(9)), (byte) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[byte % 32]).join("");
+  const id = crypto.randomUUID();
+  const { data, error } = await admin.from("games").insert({
+    id,
+    invite_code: code,
+    is_public: false,
+    status: "waiting",
+    created_by: userId,
+    created_by_color: color,
+    white_player_id: color === "w" ? userId : null,
+    black_player_id: color === "b" ? userId : null,
+    start_fen: START_FEN,
+    fen: START_FEN,
+    turn: "w",
+    initial_ms: tc.initialMs,
+    increment_ms: tc.incrementMs,
+    white_ms: tc.initialMs,
+    black_ms: tc.initialMs,
+  }).select("id").single();
+  if (error || !data) {
+    console.error("[vanta-online] private game creation failed", error?.code ?? "unknown");
+    return failure(503, "game_unavailable", "Não foi possível criar a sala agora.");
+  }
+  await admin.rpc("vanta_touch_presence", { p_game_id: id, p_user_id: userId });
+  return jsonResponse({ game: await gameSnapshot(admin, id, userId) });
+}
+
+async function joinGame(admin: SupabaseClient, userId: string, gameId: string, inviteCode: string | null, isPublic: boolean): Promise<Response> {
+  const { data, error } = await admin.rpc("vanta_join_game", {
+    p_game_id: gameId,
+    p_user_id: userId,
+    p_invite_code: inviteCode,
+    p_public: isPublic,
+  });
+  if (error) {
+    console.error("[vanta-online] join failed", error.code ?? "unknown");
+    return failure(503, "join_unavailable", "Não foi possível entrar na partida agora.");
+  }
+  const result = data as { ok?: boolean; reason?: string };
+  if (result?.ok === false) {
+    const messages: Record<string, [number, string, string]> = {
+      "not-found": [404, "game_not_found", "A sala não existe mais."],
+      "self-join": [409, "self_join", "Você já é o criador desta sala."],
+      "not-public": [403, "not_public", "Esta não é uma sala pública."],
+      "invalid-invite": [404, "invalid_invite", "Código de convite inválido ou expirado."],
+      "not-waiting": [409, "game_started", "A sala já começou ou foi encerrada."],
+      full: [409, "game_full", "A sala já está completa."],
+      "not-owner-or-started": [409, "not_waiting", "A busca já foi encerrada."],
+    };
+    const [status, code, message] = messages[result.reason ?? ""] ?? [409, "join_rejected", "Não foi possível entrar nessa sala."];
+    return failure(status, code, message);
+  }
+  return jsonResponse({ game: await gameSnapshot(admin, gameId, userId) });
+}
+
+async function handleMove(body: Record<string, unknown>, admin: SupabaseClient, userId: string): Promise<Response> {
+  const gameId = uuid(body.gameId);
+  const idempotencyKey = uuid(body.idempotencyKey);
+  const input = body.move as Record<string, unknown> | null;
+  const expectedVersion = body.expectedVersion;
+  if (!gameId || !idempotencyKey || !input || typeof input !== "object"
+      || typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
+    return failure(400, "invalid_move_request", "Lance, versão ou identificador inválido.");
+  }
+  const from = typeof input.from === "string" ? input.from : "";
+  const to = typeof input.to === "string" ? input.to : "";
+  const promotion = typeof input.promotion === "string" ? input.promotion : "";
+  if (!/^[a-h][1-8]$/.test(from) || !/^[a-h][1-8]$/.test(to) || (promotion && !/^[qrbn]$/.test(promotion))) {
+    return failure(400, "invalid_move_request", "Formato de lance inválido.");
+  }
+
+  const { data: duplicate, error: duplicateError } = await admin
+    .from("game_moves")
+    .select("actor_id")
+    .eq("game_id", gameId)
+    .eq("idempotency_key", idempotencyKey)
+    .maybeSingle();
+  if (duplicateError) return failure(503, "move_unavailable", "Não foi possível validar o lance.");
+  if (duplicate) {
+    if (duplicate.actor_id !== userId) return failure(409, "idempotency_conflict", "Identificador de lance já utilizado.");
+    return jsonResponse({ game: await gameSnapshot(admin, gameId, userId), duplicate: true });
+  }
+
+  const { data: game, error: gameError } = await admin
+    .from("games")
+    .select("id,status,white_player_id,black_player_id,start_fen,fen,turn,ply,pgn,initial_ms,increment_ms,started_at,version")
+    .eq("id", gameId)
+    .maybeSingle();
+  if (gameError || !game) return failure(404, "game_not_found", "Partida não encontrada.");
+  if (userId !== game.white_player_id && userId !== game.black_player_id) return failure(404, "game_not_found", "Partida não encontrada.");
+  if (game.status !== "active") return failure(409, "game_over", "Esta partida não está em andamento.");
+  if (expectedVersion !== game.version) {
+    return jsonResponse({
+      error: "A posição mudou em outro dispositivo. O tabuleiro foi atualizado.",
+      code: "state_conflict",
+      game: await gameSnapshot(admin, gameId, userId),
+    }, 409);
+  }
+
+  const { data: rows, error: movesError } = await admin
+    .from("game_moves")
+    .select("ply,uci,fen")
+    .eq("game_id", gameId)
+    .order("ply", { ascending: true })
+    .limit(2000);
+  if (movesError || (rows?.length ?? 0) !== game.ply) return failure(503, "history_unavailable", "O histórico da partida não pôde ser validado.");
+
+  let replayed: ReturnType<typeof replayGame>;
+  try {
+    replayed = replayGame(game.start_fen, (rows ?? []) as StoredMoveForReplay[]);
+  } catch {
+    console.error("[vanta-online] stored game replay mismatch", gameId);
+    return failure(409, "invalid_game_state", "O estado da partida precisa ser sincronizado.");
+  }
+  if (replayed.chess.fen() !== game.fen || replayed.chess.turn() !== game.turn) {
+    console.error("[vanta-online] stored FEN mismatch", gameId);
+    return failure(409, "invalid_game_state", "O estado da partida precisa ser sincronizado.");
+  }
+  const expectedPlayer = replayed.chess.turn() === "w" ? game.white_player_id : game.black_player_id;
+  if (expectedPlayer !== userId) return failure(409, "not_your_turn", "Ainda não é sua vez.");
+
+  let applied: ReturnType<Chess["move"]>;
+  try {
+    applied = replayed.chess.move({
+      from: from as ChessSquare,
+      to: to as ChessSquare,
+      promotion: (promotion as "q" | "r" | "b" | "n" | undefined) || undefined,
+    });
+  } catch {
+    return failure(422, "illegal_move", "Esse lance não é válido nesta posição.");
+  }
+  const newFen = replayed.chess.fen();
+  const outcome = validatedOutcome(replayed.chess);
+  const move: ValidatedMove = {
+    ply: game.ply + 1,
+    san: applied.san,
+    uci: `${applied.from}${applied.to}${applied.promotion ?? ""}`,
+    from: applied.from,
+    to: applied.to,
+    color: applied.color,
+    piece: applied.piece,
+    captured: applied.captured,
+    promotion: applied.promotion,
+    flags: applied.flags,
+    fen: newFen,
+    check: applied.san.includes("+") || applied.san.includes("#"),
+    checkmate: applied.san.includes("#"),
+  };
+
+  const { data: playerRows, error: playersError } = await admin
+    .from("profiles")
+    .select("id,display_name")
+    .in("id", [game.white_player_id, game.black_player_id]);
+  if (playersError) return failure(503, "profile_unavailable", "Os jogadores da partida não puderam ser carregados.");
+  const names = new Map((playerRows ?? []).map((row) => [row.id, row.display_name]));
+  const sans = [...replayed.moves.map((item) => item.san), move.san];
+  const result = outcome.result;
+  const pgn = pgnForSnapshot(
+    { started_at: game.started_at, initial_ms: game.initial_ms, increment_ms: game.increment_ms },
+    sans,
+    result,
+    names.get(game.white_player_id) ?? "Brancas",
+    names.get(game.black_player_id) ?? "Pretas",
+  );
+
+  const { data: committed, error: commitError } = await admin.rpc("vanta_apply_move", {
+    p_game_id: gameId,
+    p_user_id: userId,
+    p_expected_version: game.version,
+    p_expected_ply: game.ply,
+    p_expected_fen: game.fen,
+    p_idempotency_key: idempotencyKey,
+    p_uci: move.uci,
+    p_san: move.san,
+    p_from: move.from,
+    p_to: move.to,
+    p_piece: move.piece,
+    p_captured: move.captured ?? null,
+    p_promotion: move.promotion ?? null,
+    p_flags: move.flags,
+    p_new_fen: move.fen,
+    p_new_pgn: pgn,
+    p_result: outcome.result,
+    p_termination: outcome.termination,
+  });
+  if (commitError) {
+    console.error("[vanta-online] move commit failed", commitError.code ?? "unknown");
+    return failure(503, "move_unavailable", "O lance não pôde ser confirmado. Sincronizando a partida.");
+  }
+  const commit = committed as { ok?: boolean; reason?: string; duplicate?: boolean };
+  if (commit?.ok === false) {
+    const messages: Record<string, [number, string, string]> = {
+      conflict: [409, "state_conflict", "A posição mudou em outro dispositivo. O tabuleiro foi atualizado."],
+      "not-your-turn": [409, "not_your_turn", "Ainda não é sua vez."],
+      "not-player": [403, "not_player", "Você não participa desta partida."],
+      "game-over": [409, "game_over", "Esta partida já terminou."],
+      timeout: [409, "timeout", "O tempo terminou antes da confirmação do lance."],
+      "clock-state": [409, "clock_state", "O relógio está sendo sincronizado."],
+      "invalid-transition": [409, "invalid_transition", "O lance precisa ser sincronizado."],
+    };
+    const [status, code, message] = messages[commit.reason ?? ""] ?? [409, "move_rejected", "O servidor rejeitou o lance."];
+    return jsonResponse({ error: message, code, game: await gameSnapshot(admin, gameId, userId) }, status);
+  }
+  return jsonResponse({ game: await gameSnapshot(admin, gameId, userId), duplicate: commit?.duplicate === true });
+}
+
+async function historyForUser(admin: SupabaseClient, userId: string) {
+  const { data, error } = await admin
+    .from("games")
+    .select("id,white_player_id,black_player_id,result,termination,ply,initial_ms,increment_ms,started_at,ended_at,created_at")
+    .eq("status", "finished")
+    .or(`white_player_id.eq.${userId},black_player_id.eq.${userId}`)
+    .order("ended_at", { ascending: false })
+    .limit(25);
+  if (error) throw new Error("Online history unavailable.");
+  const opponents = [...new Set((data ?? []).flatMap((game) => [game.white_player_id, game.black_player_id]).filter((id) => id !== userId))];
+  const { data: profileRows, error: profileError } = opponents.length
+    ? await admin.from("profiles").select("id,display_name,is_guest,username").in("id", opponents)
+    : { data: [], error: null };
+  if (profileError) throw new Error("Online history profiles unavailable.");
+  const profileMap = new Map((profileRows ?? []).map((profile) => [profile.id, profile]));
+  return (data ?? []).map((game) => {
+    const color = game.white_player_id === userId ? "w" : "b";
+    const opponentId = color === "w" ? game.black_player_id : game.white_player_id;
+    const opponent = profileMap.get(opponentId);
+    const won = (game.result === "1-0" && color === "w") || (game.result === "0-1" && color === "b");
+    const draw = game.result === "1/2-1/2";
+    return {
+      id: game.id,
+      color,
+      result: game.result,
+      termination: game.termination,
+      plies: game.ply,
+      initialMs: game.initial_ms,
+      incrementMs: game.increment_ms,
+      startedAt: game.started_at,
+      endedAt: game.ended_at,
+      opponent: opponent?.display_name ?? "Jogador",
+      opponentIsGuest: opponent?.is_guest ?? false,
+      outcome: draw ? "draw" : won ? "win" : "loss",
+    };
+  });
+}
+
+async function readLimitedBody(request: Request, maxBytes: number): Promise<string | null> {
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let byteLength = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      byteLength += value.byteLength;
+      if (byteLength > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(byteLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+async function route(request: Request): Promise<Response> {
+  if (request.method === "OPTIONS") return new Response("", { status: 204, headers: CORS_HEADERS });
+  if (request.method !== "POST") return failure(405, "method_not_allowed", "Use POST.");
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  if (contentLength > 16_384) return failure(413, "request_too_large", "Solicitação muito grande.");
+  let body: Record<string, unknown>;
+  try {
+    const rawBody = await readLimitedBody(request, 16_384);
+    if (rawBody === null) return failure(413, "request_too_large", "Solicitação muito grande.");
+    const parsed = JSON.parse(rawBody) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return failure(400, "invalid_body", "Dados inválidos.");
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return failure(400, "invalid_body", "Dados inválidos.");
+  }
+
+  const svc = services();
+  const action = typeof body.action === "string" ? body.action : "";
+  if (action === "create_guest") return createGuest(request, body, svc);
+  if (action === "register") return registerAccount(request, body, svc);
+
+  const user = await identityFromRequest(request, svc.authClient);
+  if (!user) return failure(401, "unauthorized", "Entre ou continue como convidado para usar o modo online.");
+  const userId = user.id;
+  const profile = await requireProfile(svc.admin, userId);
+  if (!profile) return failure(403, "profile_missing", "A identidade online não possui um perfil válido.");
+
+  switch (action) {
+    case "convert_guest":
+      return convertGuest(request, body, svc, userId);
+    case "profile":
+      return jsonResponse({ profile });
+    case "update_profile": {
+      const displayName = body.displayName === undefined ? null : boundedString(body.displayName, 2, 24);
+      const bio = body.bio === undefined ? null : typeof body.bio === "string" && body.bio.length <= 280 ? body.bio : null;
+      const avatarUrl = body.avatarUrl === undefined ? null : body.avatarUrl === null ? null : boundedString(body.avatarUrl, 9, 500);
+      if ((body.displayName !== undefined && (!displayName || !isValidDisplayName(displayName)))
+          || (body.bio !== undefined && bio === null)
+          || (body.avatarUrl !== undefined && body.avatarUrl !== null && (!avatarUrl || !avatarUrl.startsWith("https://")))) {
+        return failure(400, "invalid_profile", "Confira o nome, a biografia e o avatar HTTPS.");
+      }
+      const { error } = await svc.admin.rpc("vanta_update_profile", {
+        p_user_id: userId,
+        p_display_name: displayName,
+        p_bio: bio,
+        p_avatar_url: avatarUrl,
+      });
+      if (error) {
+        if (isNameConflict(error.message)) return failure(409, "name_taken", "Esse nome de exibição já está em uso.");
+        return failure(400, "profile_update_failed", "Não foi possível atualizar o perfil.");
+      }
+      return jsonResponse({ profile: await requireProfile(svc.admin, userId) });
+    }
+    case "history":
+      return jsonResponse({ games: await historyForUser(svc.admin, userId) });
+    case "list_public":
+      return jsonResponse({ games: await publicLobbies(svc.admin) });
+    case "match_public": {
+      const tc = timeControlValue(body);
+      const preference = body.color === "white" || body.color === "black" ? body.color : body.color === "random" ? "any" : null;
+      if (!tc || !preference) return failure(400, "invalid_game_setup", "Controle de tempo ou cor inválidos.");
+      if (!await consumeLimit(svc.admin, `match:${userId}`, 30, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas buscas públicas. Aguarde um minuto antes de tentar novamente.");
+      }
+      const { data, error } = await svc.admin.rpc("vanta_match_public", {
+        p_user_id: userId,
+        p_initial_ms: tc.initialMs,
+        p_increment_ms: tc.incrementMs,
+        p_preferred_color: preference,
+      });
+      if (error || !data || typeof data !== "object") return failure(503, "matchmaking_unavailable", "A busca pública não está disponível agora.");
+      const gameId = uuid((data as Record<string, unknown>).game_id);
+      if (!gameId) return failure(503, "matchmaking_unavailable", "A busca pública não retornou uma sala válida.");
+      return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId), created: (data as Record<string, unknown>).created === true });
+    }
+    case "create_private":
+      if (!await consumeLimit(svc.admin, `private:${userId}`, 10, 60 * 60 * 1000)) {
+        return failure(429, "rate_limited", "Limite de convites atingido. Tente novamente mais tarde.");
+      }
+      return startPrivateGame(body, svc.admin, userId);
+    case "join_public": {
+      const gameId = uuid(body.gameId);
+      if (!gameId) return failure(400, "invalid_game_id", "Sala inválida.");
+      return joinGame(svc.admin, userId, gameId, null, true);
+    }
+    case "join_invite": {
+      const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
+      if (!/^[A-HJ-NP-Z2-9]{9}$/.test(code)) return failure(400, "invalid_invite", "Código de convite inválido.");
+      const ip = await clientIpBucket(request);
+      if (!await consumeLimit(svc.admin, `invite:${ip}`, 40, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas tentativas de convite. Aguarde um minuto.");
+      }
+      const { data, error } = await svc.admin.from("games").select("id").eq("invite_code", code).eq("is_public", false).maybeSingle();
+      if (error || !data) return failure(404, "invalid_invite", "Código de convite inválido ou expirado.");
+      return joinGame(svc.admin, userId, data.id, code, false);
+    }
+    case "cancel_waiting": {
+      const gameId = uuid(body.gameId);
+      if (!gameId) return failure(400, "invalid_game_id", "Sala inválida.");
+      const { data, error } = await svc.admin.rpc("vanta_cancel_waiting", { p_game_id: gameId, p_user_id: userId });
+      if (error) return failure(503, "cancel_unavailable", "Não foi possível encerrar a busca.");
+      if ((data as { ok?: boolean })?.ok !== true) return failure(409, "not_waiting", "A sala já começou ou não pertence a você.");
+      return jsonResponse({ ok: true });
+    }
+    case "get_game": {
+      const gameId = uuid(body.gameId);
+      if (!gameId) return failure(400, "invalid_game_id", "Partida inválida.");
+      if (!await consumeLimit(svc.admin, `snapshot:${userId}`, 120, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas sincronizações. Aguarde um minuto.");
+      }
+      try {
+        return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId) });
+      } catch {
+        return failure(404, "game_not_found", "Partida não encontrada para esta sessão.");
+      }
+    }
+    case "heartbeat": {
+      const gameId = uuid(body.gameId);
+      if (!gameId) return failure(400, "invalid_game_id", "Partida inválida.");
+      if (!await consumeLimit(svc.admin, `presence:${userId}`, 60, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas atualizações de presença. Aguarde um minuto.");
+      }
+      const { data, error } = await svc.admin.rpc("vanta_touch_presence", { p_game_id: gameId, p_user_id: userId });
+      if (error || data !== true) return failure(404, "game_not_found", "Partida não encontrada para esta sessão.");
+      try {
+        return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId) });
+      } catch {
+        return failure(404, "game_not_found", "Partida não encontrada para esta sessão.");
+      }
+    }
+    case "make_move":
+      if (!await consumeLimit(svc.admin, `move:${userId}`, 120, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitos lances recebidos. Aguarde um minuto.");
+      }
+      return handleMove(body, svc.admin, userId);
+    case "draw": {
+      const gameId = uuid(body.gameId);
+      const drawAction = body.drawAction;
+      if (!gameId || !["offer", "accept", "decline", "cancel"].includes(String(drawAction))) return failure(400, "invalid_draw_action", "Ação de empate inválida.");
+      const { data, error } = await svc.admin.rpc("vanta_draw_action", { p_game_id: gameId, p_user_id: userId, p_action: drawAction });
+      if (error) return failure(503, "draw_unavailable", "A ação de empate não pôde ser confirmada.");
+      const response = data as { ok?: boolean; reason?: string };
+      if (response?.ok === false) {
+        const messages: Record<string, string> = {
+          "no-opponent-offer": "Não há uma oferta do adversário para responder.",
+          "respond-to-opponent-offer": "Responda à oferta de empate do adversário.",
+          "game-over": "Esta partida já terminou.",
+          "not-player": "Você não participa desta partida.",
+          timeout: "O tempo terminou antes de confirmar o empate.",
+        };
+        return failure(409, response.reason ?? "draw_rejected", messages[response.reason ?? ""] ?? "A oferta de empate foi rejeitada.");
+      }
+      return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId) });
+    }
+    case "resign": {
+      const gameId = uuid(body.gameId);
+      const termination = body.termination === "abandoned" ? "abandoned" : "resignation";
+      if (!gameId) return failure(400, "invalid_game_id", "Partida inválida.");
+      const { data, error } = await svc.admin.rpc("vanta_resign_game", { p_game_id: gameId, p_user_id: userId, p_termination: termination });
+      if (error) return failure(503, "resign_unavailable", "Não foi possível encerrar a partida.");
+      const response = data as { ok?: boolean; reason?: string };
+      if (response?.ok === false) return failure(409, response.reason ?? "resign_rejected", response.reason === "timeout" ? "O tempo terminou antes do abandono." : "A partida já terminou.");
+      return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId) });
+    }
+    default:
+      return failure(404, "unknown_action", "Ação online desconhecida.");
+  }
+}
+
+async function handler(request: Request): Promise<Response> {
+  try {
+    return await route(request);
+  } catch (error) {
+    console.error("[vanta-online] request failed", error instanceof Error ? error.message : "unknown error");
+    return failure(500, "internal_error", "O serviço online não pôde concluir a solicitação.");
+  }
+}
+
+if (typeof Deno !== "undefined") Deno.serve(handler);

@@ -387,7 +387,7 @@ input[type="range"].slider::-moz-range-thumb {
 }
 .bottom-nav {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   padding-bottom: env(safe-area-inset-bottom);
   background: var(--raised);
   border-top: 1px solid var(--line);
@@ -1075,4 +1075,25 @@ input[type="range"].slider::-moz-range-thumb {
   .btn-ghost:hover:not(:disabled) {
     background: transparent;
   }
+}
+
+/* Online account avatar; follows the current VANTA theme tokens. */
+.online-avatar {
+  display: grid;
+  width: 3rem;
+  height: 3rem;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--elev));
+  color: var(--accent);
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+.online-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
