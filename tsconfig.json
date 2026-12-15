@@ -21,6 +21,12 @@
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "npm:@supabase/supabase-js@2.120.0": [
+        "./node_modules/@supabase/supabase-js"
+      ],
+      "npm:chess.js@1.4.0": [
+        "./node_modules/chess.js"
       ]
     },
     "plugins": [

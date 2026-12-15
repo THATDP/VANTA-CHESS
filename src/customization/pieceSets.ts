@@ -1,4 +1,5 @@
 import type { Color, PieceType } from "@/core/chess/types";
+import { publicAssetPath } from "@/utils/publicPath";
 
 export type PieceCategory = "Clássico" | "Elegante" | "Moderno" | "Minimalista" | "Temático" | "3D";
 
@@ -218,7 +219,7 @@ export function getPieceSet(id: string): PieceSetDef {
 
 export function pieceUrl(setId: string, color: Color, type: PieceType): string {
   const set = getPieceSet(setId);
-  return `/pieces/${set.id}/${color}${type.toUpperCase()}.${set.ext}`;
+  return publicAssetPath(`/pieces/${set.id}/${color}${type.toUpperCase()}.${set.ext}`);
 }
 
 const preloaded = new Set<string>();
