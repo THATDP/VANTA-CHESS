@@ -17,6 +17,7 @@ export interface PieceSetDef {
 
 const LILA = "https://github.com/lichess-org/lila/tree/master/public/piece/";
 const STAUNTON = "https://github.com/clarkerubber/Staunton-Pieces";
+const STAUNTON_LICENSE = publicAssetPath("/pieces/STAUNTON-PIECES-LICENSE.txt");
 const MIT = "https://opensource.org/license/mit";
 const GPL2 = "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html";
 
@@ -155,7 +156,7 @@ export const PIECE_SETS: readonly PieceSetDef[] = [
     description: "Peças renderizadas em 3D, madeira clara e escura.",
     author: "James Clarke",
     license: "MIT",
-    licenseUrl: MIT,
+    licenseUrl: STAUNTON_LICENSE,
     source: STAUNTON,
   },
   {
@@ -166,7 +167,7 @@ export const PIECE_SETS: readonly PieceSetDef[] = [
     description: "Staunton 3D com acabamento contemporâneo em madeira.",
     author: "James Clarke",
     license: "MIT",
-    licenseUrl: MIT,
+    licenseUrl: STAUNTON_LICENSE,
     source: STAUNTON,
   },
   {
@@ -177,7 +178,7 @@ export const PIECE_SETS: readonly PieceSetDef[] = [
     description: "Staunton 3D em metal escovado.",
     author: "James Clarke",
     license: "MIT",
-    licenseUrl: MIT,
+    licenseUrl: STAUNTON_LICENSE,
     source: STAUNTON,
   },
   {
@@ -188,7 +189,7 @@ export const PIECE_SETS: readonly PieceSetDef[] = [
     description: "Staunton 3D translúcido em vidro.",
     author: "James Clarke",
     license: "MIT",
-    licenseUrl: MIT,
+    licenseUrl: STAUNTON_LICENSE,
     source: STAUNTON,
   },
   {
@@ -199,7 +200,7 @@ export const PIECE_SETS: readonly PieceSetDef[] = [
     description: "Staunton 3D em jade e marfim.",
     author: "James Clarke",
     license: "MIT",
-    licenseUrl: MIT,
+    licenseUrl: STAUNTON_LICENSE,
     source: STAUNTON,
   },
 ];

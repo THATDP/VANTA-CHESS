@@ -1,0 +1,26 @@
+VANTA CHESS — Staunton raster-piece assets
+
+Source: https://github.com/clarkerubber/Staunton-Pieces
+Source revision: cef2c79445380c5bffec461a80c7c91caf89b3b2
+Upstream author/copyright holder: James Clarke (clarkerubber), 2014
+License: MIT; see STAUNTON-PIECES-LICENSE.txt in this directory.
+
+Asset mapping (upstream Renders/<directory>/Scaled/*.png → this set's
+same-named piece/color .webp files):
+  s3d-wood   → Wood
+  s3d-modern → ModernWood
+  s3d-metal  → Metal
+  s3d-glass  → Glass
+  s3d-jade   → ModernJade
+
+Each set contains the 12 regular White/Black × King/Queen/Rook/Bishop/Knight/Pawn
+renders and the four upstream Bishop/Knight -Flipped renders. They were encoded
+as lossless WebP and checked by decoding back to RGBA: dimensions and channel
+bytes matched each PNG source for all 80 outputs. Reproduce the import with
+`npm run import:staunton -- /path/to/Staunton-Pieces-checkout`; the script
+requires the pinned source revision above and verifies every decoded pixel.
+
+These are pre-rendered raster images of 3D Staunton pieces, not interactive 3D
+models or in-board geometry. The existing board selects the 12 regular files;
+the upstream -Flipped files are preserved but are not currently selected by the
+board renderer.
