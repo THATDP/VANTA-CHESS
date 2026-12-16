@@ -188,7 +188,7 @@ export function OnlineView() {
         </div>
       )}
       {gameId ? (
-        <OnlineGameView key={gameId} gameId={gameId} userId={profile.id} onExit={exitGame} />
+        <OnlineGameView key={gameId} gameId={gameId} userId={profile.id} profile={profile} onExit={exitGame} />
       ) : (
         <OnlineLobby
           key={profile.id}

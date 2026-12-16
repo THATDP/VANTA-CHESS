@@ -96,7 +96,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               Chess, your way.
             </p>
           )}
-          <NotificationBell variant="rail" />
+          <NotificationBell variant="rail" showLabel={expanded} />
           <button
             type="button"
             className="rail-item"

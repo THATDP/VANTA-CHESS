@@ -37,9 +37,12 @@ import { OnlineAvatar } from "./OnlineAvatar";
 
 export function OnlineSocialPanel({
   onOpenGame,
+  onMessage,
   focus,
 }: {
   onOpenGame: (gameId: string) => void;
+  /** Opens the direct-message thread with a friend. */
+  onMessage?: (profile: SocialProfile) => void;
   focus?: "friends" | "invites";
 }) {
   const hub = useHub();
@@ -343,6 +346,7 @@ export function OnlineSocialPanel({
                 friend={friend}
                 busy={busy}
                 onInvite={(timeControlId, color) => inviteFriend(friend, timeControlId, color)}
+                onMessage={onMessage ? () => onMessage(friend.profile) : undefined}
                 onRemove={() => run(`remove:${friend.profile.id}`, async () => {
                   await removeFriend(friend.profile.id);
                   return `${friend.profile.displayName} foi removido da sua lista.`;
@@ -428,11 +432,13 @@ function FriendRow({
   friend,
   busy,
   onInvite,
+  onMessage,
   onRemove,
 }: {
   friend: FriendEntry;
   busy: string | null;
   onInvite: (timeControlId: string, color: "white" | "black" | "random") => void;
+  onMessage?: () => void;
   onRemove: () => void;
 }) {
   const ui = useUi();
@@ -462,6 +468,17 @@ function FriendRow({
           </p>
         </div>
         <div className="flex items-center gap-1.5">
+          {onMessage && (
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              aria-label={`Enviar mensagem para ${friend.profile.displayName}`}
+              title="Mensagem direta"
+              onClick={onMessage}
+            >
+              <Icon name="chat" size={14} /> <span className="hidden sm:inline">Mensagem</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-outline btn-sm"

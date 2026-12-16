@@ -8,7 +8,9 @@ import {
   browserNotifyPermission,
   markAllNotificationsRead,
   markNotificationRead,
+  openOnlineDm,
   openOnlineGame,
+  openOnlineGlobalChat,
   openOnlineSocial,
   refreshNotifications,
   requestBrowserNotifyPermission,
@@ -34,14 +36,19 @@ const ICONS: Record<NotificationKind, IconName> = {
   opponent_left: "flag",
   game_finished: "flag",
   game_cancelled: "close",
+  dm_message: "chat",
+  mention_received: "chat",
 };
 
 export function NotificationBell({
   variant = "topbar",
   onOpenChange,
+  showLabel = true,
 }: {
   variant?: "topbar" | "rail";
   onOpenChange?: (open: boolean) => void;
+  /** Rail only: mirrors the rail expanded state so the text label collapses with it. */
+  showLabel?: boolean;
 }) {
   const hub = useHub();
   const [open, setOpen] = useState(false);
@@ -113,7 +120,7 @@ export function NotificationBell({
             <Icon name="bell" />
             {badge && <span className="bell-badge !-right-2 !-top-1.5" aria-hidden="true">{badge}</span>}
           </span>
-          <span>Notificações</span>
+          {showLabel && <span>Notificações</span>}
         </button>
       )}
       {open && (
@@ -152,6 +159,8 @@ function NotificationPanel({
     onClose();
     if (target.kind === "game") openOnlineGame(target.gameId, router.push);
     else if (target.kind === "social") openOnlineSocial("invites", router.push);
+    else if (target.kind === "dm") openOnlineDm(target.peerId, router.push);
+    else if (target.kind === "global-chat") openOnlineGlobalChat(router.push);
   }, [onClose, router]);
 
   const enableBrowser = async () => {
@@ -279,6 +288,8 @@ export function OnlineBanner({
     onDismiss();
     if (target.kind === "game") openOnlineGame(target.gameId, router.push);
     else if (target.kind === "social") openOnlineSocial("invites", router.push);
+    else if (target.kind === "dm") openOnlineDm(target.peerId, router.push);
+    else if (target.kind === "global-chat") openOnlineGlobalChat(router.push);
   };
   return (
     <div className="online-banner" role="status">

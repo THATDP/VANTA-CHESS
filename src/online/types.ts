@@ -168,7 +168,9 @@ export type NotificationKind =
   | "opponent_moved"
   | "opponent_left"
   | "game_finished"
-  | "game_cancelled";
+  | "game_cancelled"
+  | "dm_message"
+  | "mention_received";
 
 export interface OnlineNotification {
   id: string;
@@ -179,6 +181,7 @@ export interface OnlineNotification {
   gameId: string | null;
   inviteId: string | null;
   friendRequestId: string | null;
+  conversationId?: string | null;
   metadata: Record<string, unknown>;
 }
 
