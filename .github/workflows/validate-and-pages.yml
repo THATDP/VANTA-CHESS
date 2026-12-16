@@ -94,12 +94,30 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
       - name: Deploy static site
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Verify the published site in real Chrome (Stockfish WASM, tab resume, WASM 404 fallback, 3D pieces, audio)
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          CHROME_BIN: /usr/bin/google-chrome
+        run: VERIFY_BASE_URL="${PAGE_URL%/}" node scripts/verify-browser.mjs
 
       - name: Verify the published Pages routes and engine assets over HTTPS
         env:

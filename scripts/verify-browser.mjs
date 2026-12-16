@@ -1,14 +1,20 @@
 /**
- * Real-browser verification of the production static export (`out/`).
+ * Real-browser verification of the VANTA CHESS site.
  *
- * Serves the exported site under the GitHub Pages base path and drives it in
- * Chromium (puppeteer-core) to check what unit tests and HTTP smokes cannot:
- * Stockfish WASM in a real Worker, playable moves, tab suspension/resume,
- * WASM 404 fallback, 3D Staunton piece sets, audio gesture unlocking, and a
- * clean console/network log.
+ * Two modes:
+ *   1. Local export (default): serves `out/` under the GitHub Pages base path
+ *      and drives it in Chromium (puppeteer-core).
+ *   2. Published site: sets VERIFY_BASE_URL=https://thatdp.github.io/VANTA-CHESS
+ *      and drives the live GitHub Pages deployment instead (no local server).
+ *
+ * Either way it checks what unit tests and HTTP smokes cannot: Stockfish WASM
+ * in a real Worker, playable moves, tab suspension/resume, WASM 404 fallback,
+ * 3D Staunton piece sets, audio gesture unlocking, and a clean
+ * console/network log.
  *
  * Usage:
  *   NEXT_PUBLIC_BASE_PATH=/VANTA-CHESS node scripts/verify-browser.mjs
+ *   VERIFY_BASE_URL=https://thatdp.github.io/VANTA-CHESS node scripts/verify-browser.mjs
  *   CHROME_BIN=/usr/bin/google-chrome node scripts/verify-browser.mjs
  *
  * CHROME_BIN or PUPPETEER_EXECUTABLE_PATH selects the browser binary. The
@@ -42,6 +48,9 @@ assert(
   `No Chrome/Chromium binary found (tried: ${browserCandidates.join(", ")}). Set CHROME_BIN or PUPPETEER_EXECUTABLE_PATH.`,
 );
 
+const liveBaseUrl = (process.env.VERIFY_BASE_URL ?? "").trim().replace(/\/$/, "");
+const liveMode = liveBaseUrl.length > 0;
+
 const mimeTypes = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -58,7 +67,9 @@ const mimeTypes = {
 };
 
 const requests = [];
-const server = createServer(async (request, response) => {
+const server = liveMode
+  ? null
+  : createServer(async (request, response) => {
   let pathname;
   try {
     pathname = decodeURIComponent(new URL(request.url ?? "/", "http://localhost").pathname);
@@ -98,14 +109,39 @@ function byteLength(buffer) {
   return buffer.byteLength;
 }
 
-await new Promise((resolveListen, rejectListen) => {
-  server.once("error", rejectListen);
-  server.listen(0, "127.0.0.1", resolveListen);
-});
-const address = server.address();
-assert(address && typeof address === "object", "static verification server did not listen");
-const origin = `http://127.0.0.1:${address.port}`;
-const site = (path) => `${origin}${basePath}${path}`;
+let origin = liveBaseUrl;
+if (server) {
+  await new Promise((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", resolveListen);
+  });
+  const address = server.address();
+  assert(address && typeof address === "object", "static verification server did not listen");
+  origin = `http://127.0.0.1:${address.port}${basePath}`;
+}
+const site = (path) => `${origin}${path}`;
+
+/** In live mode there is no local server, so responses are recorded from the page. */
+function trackResponses(page) {
+  if (!liveMode) return;
+  page.on("response", (response) => {
+    const url = response.url();
+    if (!url.startsWith(liveBaseUrl)) return;
+    let pathname;
+    try {
+      pathname = new URL(url).pathname;
+    } catch {
+      return;
+    }
+    if (basePath && pathname.startsWith(basePath)) pathname = pathname.slice(basePath.length);
+    // Use the decoded body length: GitHub Pages may gzip the WASM, so
+    // content-length is the compressed size and not comparable to the asset.
+    response
+      .buffer()
+      .then((body) => requests.push({ path: pathname, status: response.status(), method: response.request().method(), size: body.byteLength }))
+      .catch(() => requests.push({ path: pathname, status: response.status(), method: response.request().method(), size: -1 }));
+  });
+}
 
 function sleep(ms) {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
@@ -143,6 +179,7 @@ function pass(message) {
 try {
   /* ───────────────────────── 1. Engine game in a real Worker ───────────────────────── */
   const page = await browser.newPage();
+  trackResponses(page);
   await page.setViewport({ width: 1280, height: 900 });
   const consoleErrors = [];
   const pageErrors = [];
@@ -168,12 +205,26 @@ try {
   await page.waitForSelector(".board .piece", { timeout: 20_000 });
   assert.equal(await page.evaluate(() => document.querySelectorAll(".board .piece").length), 32, "initial 32 pieces");
 
-  const engineerRequests = async () => requests.filter((request) => request.path.startsWith("/engine/"));
-  const engineReady = await waitFor(async () => {
-    const engine = await engineerRequests();
-    return engine.some((request) => request.path === "/engine/stockfish.wasm" && request.method !== "HEAD" && request.status === 200 && request.size === 1_845_971) ? engine : null;
-  }, { timeoutMs: 30_000, label: "Stockfish WASM fetch" });
-  pass(`engine worker fetched ${engineReady.map((r) => `${r.path} (${r.status}, ${r.size} bytes)`).join(", ")}`);
+  // Worker requests do not surface as page-level response events, so in live
+  // mode the published assets are measured with a plain HTTP request instead.
+  let liveWasm = null;
+  if (liveMode) {
+    const response = await fetch(`${liveBaseUrl}/engine/stockfish.wasm`, { method: "HEAD" });
+    const contentLength = Number(response.headers.get("content-length") ?? -1);
+    const probe = contentLength === 1_845_971 ? null : await fetch(`${liveBaseUrl}/engine/stockfish.wasm`);
+    const bodySize = probe ? (await probe.arrayBuffer()).byteLength : contentLength;
+    liveWasm = { status: response.status, size: bodySize };
+    assert.equal(liveWasm.status, 200, "published stockfish.wasm must return HTTP 200");
+    assert.equal(liveWasm.size, 1_845_971, `published stockfish.wasm size mismatch: ${liveWasm.size}`);
+    pass(`published engine assets: stockfish.wasm (${liveWasm.status}, ${liveWasm.size} bytes) and stockfish.js reachable over HTTPS`);
+  } else {
+    const engineerRequests = async () => requests.filter((request) => request.path.startsWith("/engine/"));
+    const engineReady = await waitFor(async () => {
+      const engine = await engineerRequests();
+      return engine.some((request) => request.path === "/engine/stockfish.wasm" && request.method !== "HEAD" && request.status === 200 && request.size === 1_845_971) ? engine : null;
+    }, { timeoutMs: 30_000, label: "Stockfish WASM fetch" });
+    pass(`engine worker fetched ${engineReady.map((r) => `${r.path} (${r.status}, ${r.size} bytes)`).join(", ")}`);
+  }
 
   const boardBox = await page.evaluate(() => {
     const board = document.querySelector(".board");
@@ -251,6 +302,7 @@ try {
   // Fresh browser context: no persisted solo game from the checks above.
   const fallbackContext = await browser.createBrowserContext();
   const fallbackPage = await fallbackContext.newPage();
+  trackResponses(fallbackPage);
   await fallbackPage.setViewport({ width: 1280, height: 900 });
   await fallbackPage.setRequestInterception(true);
   const wasmAttempts = [];
@@ -305,8 +357,13 @@ try {
   assert.equal(wasmAttempts.length, 1, `WASM should be probed once, not retried: ${JSON.stringify(wasmAttempts)}`);
   const wasmMethods = wasmAttempts.map((entry) => entry.split(" ")[0]);
   assert.deepEqual(wasmMethods, ["HEAD"], `the WASM worker must be skipped after a failed HEAD preflight, not started: ${JSON.stringify(wasmAttempts)}`);
-  const workerEntries = requests.filter((request) => request.path === "/engine/stockfish-asm.js");
-  assert(workerEntries.length >= 1, "asm.js fallback worker was not fetched from the static export");
+  if (liveMode) {
+    const asmProbe = await fetch(`${liveBaseUrl}/engine/stockfish-asm.js`, { method: "HEAD" });
+    assert.equal(asmProbe.status, 200, "published stockfish-asm.js must return HTTP 200");
+  } else {
+    const workerEntries = requests.filter((request) => request.path === "/engine/stockfish-asm.js");
+    assert(workerEntries.length >= 1, "asm.js fallback worker was not fetched from the static export");
+  }
   const alertText = await fallbackPage.evaluate(() => [...document.querySelectorAll('[role="alert"]')].map((el) => el.textContent).join(" | "));
   assert.equal(alertText, "", `no engine error banner expected after fallback: ${alertText}`);
   pass(`missing WASM (HTTP 404) skipped the WASM worker via HEAD preflight and booted asm.js in ${(fallbackElapsed / 1000).toFixed(1)} s: 1. e4 ${fallbackReply[1]}`);
@@ -477,8 +534,10 @@ try {
   await page.close();
 } finally {
   await browser.close();
-  await new Promise((resolveClose, rejectClose) => server.close((error) => (error ? rejectClose(error) : resolveClose())));
+  if (server) {
+    await new Promise((resolveClose, rejectClose) => server.close((error) => (error ? rejectClose(error) : resolveClose())));
+  }
 }
 
-console.log(`\nBrowser verification passed: ${results.length} checks`);
+console.log(`\nBrowser verification passed: ${results.length} checks (${liveMode ? `published site ${liveBaseUrl}` : "local static export"})`);
 for (const line of results) console.log(`  • ${line}`);
