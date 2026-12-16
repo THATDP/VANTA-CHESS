@@ -2,8 +2,16 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Icon, Logo, LogoMark, type IconName } from "@/components/ui/Icon";
+import { NotificationBell, OnlineBanner } from "@/features/online/NotificationCenter";
+import {
+  ensureHubStarted,
+  presentBrowserNotification,
+  setNotificationPresenter,
+} from "@/online/hub";
+import { notificationCopy } from "@/online/presentation";
+import type { OnlineNotification } from "@/online/types";
 import { setSection, useSettings } from "@/settings/store";
 
 interface NavItem {
@@ -29,8 +37,25 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { interface: ui } = useSettings();
   const expanded = !ui.navCollapsed;
+  const [banner, setBanner] = useState<OnlineNotification | null>(null);
   const isActive = (href: string) =>
     href === "/" ? pathname === "/" : pathname.startsWith(href);
+
+  useEffect(() => {
+    ensureHubStarted();
+    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+    setNotificationPresenter((notification) => {
+      setBanner(notification);
+      if (dismissTimer) clearTimeout(dismissTimer);
+      dismissTimer = setTimeout(() => setBanner(null), 6000);
+      const copy = notificationCopy(notification);
+      presentBrowserNotification(notification, copy.title, copy.body);
+    });
+    return () => {
+      setNotificationPresenter(null);
+      if (dismissTimer) clearTimeout(dismissTimer);
+    };
+  }, []);
 
   return (
     <div className="app-shell">
@@ -38,6 +63,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Link href="/" aria-label="VANTA CHESS — Início">
           <Logo />
         </Link>
+        <div className="topbar-actions">
+          <NotificationBell variant="topbar" />
+        </div>
       </header>
 
       <nav className="rail" data-expanded={expanded} aria-label="Navegação principal">
@@ -68,6 +96,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               Chess, your way.
             </p>
           )}
+          <NotificationBell variant="rail" />
           <button
             type="button"
             className="rail-item"
@@ -81,7 +110,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </nav>
 
-      <main className="app-main">{children}</main>
+      <main className="app-main">
+        {banner && <OnlineBanner notification={banner} onDismiss={() => setBanner(null)} />}
+        {children}
+      </main>
 
       <nav className="bottom-nav" aria-label="Navegação principal">
         {MOBILE_NAV.map((n) => (

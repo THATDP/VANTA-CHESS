@@ -52,6 +52,9 @@ jobs:
       - name: Type-check Supabase Edge Function
         run: deno check --config supabase/functions/deno.json supabase/functions/vanta-online/index.ts
 
+      - name: Build deployable Supabase Edge Function bundle
+        run: npm run build:edge
+
       - name: Smoke-test deployed Supabase Edge Function HTTP/CORS contract
         run: node scripts/smoke-supabase-edge.mjs
 

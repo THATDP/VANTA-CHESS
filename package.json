@@ -8,6 +8,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "build:edge": "node scripts/build-edge-function.mjs",
     "import:staunton": "node scripts/import-staunton-pieces.mjs"
   },
   "dependencies": {

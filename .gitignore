@@ -11,3 +11,4 @@ build/
 !.env.example
 supabase/.temp/
 supabase/.branches/
+supabase/.deploy/

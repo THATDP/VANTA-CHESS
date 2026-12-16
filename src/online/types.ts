@@ -87,6 +87,8 @@ export interface OnlineHistoryItem {
   endedAt: string | null;
   opponent: string;
   opponentIsGuest: boolean;
+  opponentUsername?: string | null;
+  opponentAvatarUrl?: string | null;
   outcome: "win" | "loss" | "draw";
 }
 
@@ -101,4 +103,129 @@ export interface OnlineMoveRequest {
   expectedVersion: number;
   move: MoveInput;
   idempotencyKey: string;
+}
+
+export type PresenceStatus = "online" | "away" | "offline";
+
+export interface SocialProfile {
+  id: string;
+  username: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+  isGuest: boolean;
+  wins?: number;
+  losses?: number;
+  draws?: number;
+}
+
+export interface FriendEntry {
+  profile: SocialProfile;
+  presence: PresenceStatus;
+  since: string;
+}
+
+export interface FriendRequestEntry {
+  id: string;
+  createdAt: string;
+  profile: SocialProfile;
+}
+
+export interface GameInviteEntry {
+  id: string;
+  gameId: string;
+  createdAt: string;
+  expiresAt: string;
+  initialMs: number;
+  incrementMs: number;
+  profile: SocialProfile;
+}
+
+export interface SocialState {
+  friends: FriendEntry[];
+  incomingRequests: FriendRequestEntry[];
+  outgoingRequests: FriendRequestEntry[];
+  incomingInvites: GameInviteEntry[];
+  outgoingInvites: GameInviteEntry[];
+  serverNowMs: number;
+}
+
+export type FriendRelationship = "friends" | "outgoing" | "incoming" | "none";
+
+export interface UserSearchResult extends SocialProfile {
+  relationship: FriendRelationship;
+  requestId: string | null;
+  presence: PresenceStatus;
+}
+
+export type NotificationKind =
+  | "friend_request_received"
+  | "friend_request_accepted"
+  | "invite_received"
+  | "invite_accepted"
+  | "invite_declined"
+  | "invite_expired"
+  | "opponent_moved"
+  | "opponent_left"
+  | "game_finished"
+  | "game_cancelled";
+
+export interface OnlineNotification {
+  id: string;
+  kind: NotificationKind;
+  createdAt: string;
+  readAt: string | null;
+  actor: SocialProfile | null;
+  gameId: string | null;
+  inviteId: string | null;
+  friendRequestId: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface NotificationList {
+  notifications: OnlineNotification[];
+  unread: number;
+  serverNowMs: number;
+}
+
+export interface LiveGameMove {
+  ply: number;
+  san: string;
+  from: string;
+  to: string;
+  actorId: string;
+  createdAt: string;
+}
+
+export interface LiveGameSummary {
+  id: string;
+  status: "waiting" | "active" | "finished" | "cancelled";
+  isPublic: boolean;
+  createdAt: string;
+  startedAt: string | null;
+  updatedAt: string;
+  myColor: Color;
+  turn: Color;
+  ply: number;
+  fen: string;
+  initialMs: number;
+  incrementMs: number;
+  whiteMs: number;
+  blackMs: number;
+  clockRunningColor: Color | null;
+  opponent: SocialProfile | null;
+  opponentPresence: PresenceStatus | null;
+  opponentAway: boolean;
+  opponentLastSeenAt: string | null;
+  lastMove: LiveGameMove | null;
+}
+
+export interface MyGamesResponse {
+  live: LiveGameSummary[];
+  serverNowMs: number;
+}
+
+export interface GameInviteCreated {
+  id: string;
+  gameId: string;
+  expiresAt: string;
 }

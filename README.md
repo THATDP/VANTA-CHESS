@@ -61,3 +61,11 @@ O código da Edge Function também pode ser verificado localmente com:
 ```
 npx deno check --config supabase/functions/deno.json supabase/functions/vanta-online/index.ts
 ```
+
+`npm run build:edge` gera `supabase/.deploy/vanta-online/index.ts`, o bundle único (módulos locais embutidos, `npm:` externos resolvidos pelo Deno) usado para publicar a função em ambientes sem CLI:
+
+```
+npm run build:edge
+```
+
+Os testes `tests/online-social.test.ts`, `tests/online-social-edge.test.ts` e `tests/online-cleanup.test.ts` cobrem os helpers sociais, a limpeza de contas descartáveis e o fluxo completo de amizades, convites, notificações e retomada de partida executando o próprio `handleRequest` da Edge Function contra as migrations reais em PGlite.
