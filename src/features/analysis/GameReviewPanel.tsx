@@ -68,8 +68,11 @@ export interface GameReviewPanelProps {
   review: GameReview;
   moves: readonly MoveRecord[];
   startFen: string;
+  /** Node ids of the mainline in order (index 0 is the root position). */
   mainIds: readonly number[];
+  /** Engine evals indexed by ply: 0 = before move 1, i = after move i. */
   evals: readonly ({ score: { type: "cp" | "mate"; value: number }; best: string | null } | null)[];
+  /** Current ply: 0 = initial position, i = after the mainline move i. */
   currentPly: number;
   onGoToPly: (ply: number) => void;
   onStartRetry: (prompt: RetryPrompt) => void;
@@ -112,9 +115,10 @@ export function GameReviewPanel({
   }, [filter, review.moves]);
 
   const graphEvals = useMemo(
-    () => mainIds.map((id) => evals[id]?.score ?? null) as ({ type: "cp" | "mate"; value: number } | null)[],
-    [evals, mainIds],
+    () => evals.map((entry) => entry?.score ?? null) as ({ type: "cp" | "mate"; value: number } | null)[],
+    [evals],
   );
+  const graphCurrent = Math.max(0, Math.min(graphEvals.length - 1, currentPly));
 
   const accuracyPct = (side: "w" | "b") => (side === "w" ? review.whiteAccuracy : review.blackAccuracy);
   const errorTotal = (side: "w" | "b") => {
@@ -228,10 +232,10 @@ export function GameReviewPanel({
           <div className="rounded-xl bg-elev p-3">
             <EvalGraph
               evals={graphEvals as never}
-              current={Math.max(0, mainIds.indexOf(currentPly))}
-              onSelect={(index) => mainIds[index] !== undefined && onGoToPly(index)}
-              quality={(index) => {
-                const move = review.moves[index];
+              current={graphCurrent}
+              onSelect={(ply) => onGoToPly(ply)}
+              quality={(ply) => {
+                const move = ply > 0 ? review.moves[ply - 1] : undefined;
                 return move ? GRAPH_QUALITY[move.verdict] : undefined;
               }}
             />

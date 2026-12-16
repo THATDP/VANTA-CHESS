@@ -384,6 +384,7 @@ export function AnalysisView() {
     if (!gameReview) return [];
     return buildRetryPrompts(gameReview, reviewMoves, tree.nodes[ROOT].fen);
   }, [gameReview, reviewMoves, tree]);
+  const currentPly = node.id === ROOT ? 0 : main.indexOf(node.id) + 1;
   const goToPly = useCallback(
     (ply: number) => {
       if (ply <= 0) {
@@ -680,7 +681,7 @@ export function AnalysisView() {
           startFen={tree.nodes[ROOT].fen}
           mainIds={[ROOT, ...main]}
           evals={[evals[ROOT] ?? null, ...main.map((id) => evals[id] ?? null)]}
-          currentPly={Math.max(0, main.indexOf(node.id)) + 1}
+          currentPly={currentPly}
           onGoToPly={(ply) => goToPly(ply)}
           onStartRetry={(prompt) => {
             const index = retryPrompts.findIndex((item) => item.ply === prompt.ply);
