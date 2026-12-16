@@ -1689,3 +1689,41 @@ input[type="range"].slider::-moz-range-thumb {
     height: min(32rem, calc(100dvh - 13rem));
   }
 }
+
+/* ───────────── Game Review ───────────── */
+.q-good { color: var(--dim); }
+.q-book { color: var(--dim); }
+.q-brilliant { color: #66d9c8; }
+.q-great { color: var(--accent); }
+.review-panel {
+  border: 1px solid var(--line);
+}
+.review-accuracy-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--elev);
+  overflow: hidden;
+}
+.review-accuracy-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--ok));
+  transition: width 0.3s ease;
+}
+.review-move-list {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-height: 0;
+}
+.review-trainer {
+  border: 1px solid var(--line);
+  max-width: 44rem;
+  margin: 0 auto;
+  width: 100%;
+}
+@media (max-width: 480px) {
+  .review-trainer {
+    padding: 0.75rem;
+  }
+}
