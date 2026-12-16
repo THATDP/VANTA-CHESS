@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_live_online_smoke:
+        description: "Create two disposable guests and a private live game to test Auth, Realtime, and multiplayer; clean up after the run."
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -48,6 +54,11 @@ jobs:
 
       - name: Smoke-test deployed Supabase Edge Function HTTP/CORS contract
         run: node scripts/smoke-supabase-edge.mjs
+
+      - name: Smoke-test live Supabase Auth, Realtime, and two-client play
+        if: github.event_name == 'workflow_dispatch' && inputs.run_live_online_smoke == true
+        timeout-minutes: 4
+        run: node scripts/smoke-supabase-online.mjs
 
       - name: Build static GitHub Pages export
         run: npm run build
