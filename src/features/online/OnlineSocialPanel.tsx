@@ -103,8 +103,11 @@ export function OnlineSocialPanel({
   const searchRows = useMemo(() => {
     if (!results) return null;
     return results.map((row) => {
-      if (social?.friends.some((friend) => friend.profile.id === row.id)) {
-        return { ...row, relationship: "friends" as const };
+      const friend = social?.friends.find((entry) => entry.profile.id === row.id);
+      if (friend) {
+        // Search only discloses presence for confirmed friends; once the
+        // friendship exists, use the live presence from social_state.
+        return { ...row, relationship: "friends" as const, presence: friend.presence };
       }
       const outgoing = social?.outgoingRequests.find((request) => request.profile.id === row.id);
       if (outgoing) return { ...row, relationship: "outgoing" as const, requestId: outgoing.id };
@@ -369,7 +372,10 @@ function SearchRow({
       <OnlineAvatar size="sm" name={row.displayName} avatarUrl={row.avatarUrl} presence={row.presence} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">{row.displayName}</p>
-        <p className="truncate text-xs text-faint">{row.username ? `@${row.username}` : "Jogador"} · {presenceLabel(row.presence)}</p>
+        <p className="truncate text-xs text-faint">
+          {row.username ? `@${row.username}` : "Jogador"}
+          {row.presence ? ` · ${presenceLabel(row.presence)}` : ""}
+        </p>
       </div>
       {row.relationship === "friends" ? (
         <span className="chip">Amigos</span>

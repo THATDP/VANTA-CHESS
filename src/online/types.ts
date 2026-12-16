@@ -154,7 +154,8 @@ export type FriendRelationship = "friends" | "outgoing" | "incoming" | "none";
 export interface UserSearchResult extends SocialProfile {
   relationship: FriendRelationship;
   requestId: string | null;
-  presence: PresenceStatus;
+  /** Only disclosed for confirmed friends; `null` for everyone else. */
+  presence: PresenceStatus | null;
 }
 
 export type NotificationKind =

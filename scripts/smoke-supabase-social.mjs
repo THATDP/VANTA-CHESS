@@ -243,7 +243,7 @@ try {
   assert.equal(found.users[0].relationship, "none");
   assert.equal(found.users[0].username, B.username);
   assert.equal(found.users[0].displayName, B.label);
-  assert.equal(found.users[0].presence, "offline");
+  assert.equal(found.users[0].presence, null, "Search must not disclose presence while the accounts are not friends.");
   const prefixSelf = await ok(A.session, "search_users", { query: A.username.toLowerCase() });
   assert.equal(prefixSelf.users.length, 0, "Search must not return the caller.");
   const prefixAll = await ok(A.session, "search_users", { query: `vqa${digits}${attemptTag}7` });
@@ -320,6 +320,15 @@ try {
   const { data: presenceRowsNotFriends, error: presenceErr1 } = await clientA.from("user_presence").select("user_id");
   assert.equal(presenceErr1, null);
   assert.deepEqual((presenceRowsNotFriends ?? []).map((row) => row.user_id), [A.id], "Non-friends must not see each other's presence.");
+  // Search privacy: even with a fresh online presence row, non-friends must
+  // not be able to discover each other's presence through the search results.
+  const nonFriendSearch = await ok(A.session, "search_users", { query: B.username.toLowerCase() });
+  assert.deepEqual(nonFriendSearch.users.map((user) => user.id), [B.id]);
+  assert.equal(nonFriendSearch.users[0].relationship, "none");
+  assert.equal(nonFriendSearch.users[0].presence, null, "Search must not disclose presence for non-friends.");
+  const reverseNonFriendSearch = await ok(B.session, "search_users", { query: A.username.toLowerCase() });
+  assert.equal(reverseNonFriendSearch.users[0].relationship, "none");
+  assert.equal(reverseNonFriendSearch.users[0].presence, null, "Search must not disclose presence for non-friends.");
   await expectFailure(A.session, "game_invite_create", { recipientId: B.id, initialMs: 180_000, incrementMs: 2_000, color: "white" }, 403, "not_friends");
   await expectFailure(A.session, "game_invite_create", { recipientId: A.id, initialMs: 180_000, incrementMs: 2_000, color: "white" }, 400, "self_invite");
   await expectFailure(A.session, "game_invite_create", { recipientId: C.id, initialMs: 180_000, incrementMs: 2_000, color: "white" }, 404, "user_not_found");
@@ -364,6 +373,13 @@ try {
   const bStateAfterCrossed = await ok(B.session, "social_state");
   assert.deepEqual(aStateAfterCrossed.friends.map((friend) => friend.profile.id), [B.id]);
   assert.deepEqual(bStateAfterCrossed.friends.map((friend) => friend.profile.id), [A.id]);
+  // Friends do see each other's presence through the same search action.
+  await ok(B.session, "ping_presence", { away: false });
+  const friendSearch = await ok(A.session, "search_users", { query: B.username.toLowerCase() });
+  assert.deepEqual(friendSearch.users.map((user) => user.id), [B.id]);
+  assert.equal(friendSearch.users[0].relationship, "friends");
+  assert.equal(friendSearch.users[0].presence, "online", "Friends must receive the real presence from search.");
+  console.log("PASS live search privacy: non-friends get presence null; confirmed friends get the real presence");
   const aNotifCrossed = await notificationsOf(A.session);
   const aCrossedAccepted = aNotifCrossed.notifications.find((item) => item.kind === "friend_request_accepted" && item.friendRequestId === sent4.requestId);
   assert(aCrossedAccepted && aCrossedAccepted.readAt === null && aCrossedAccepted.actor?.id === B.id);

@@ -62,6 +62,23 @@ async function register(username: string, displayName: string): Promise<Account>
   return { id: userId as string, session, username };
 }
 
+/**
+ * Reads public.user_presence exactly like the browser would: as the
+ * `authenticated` role with the caller's JWT subject, so RLS policies decide
+ * which rows are visible.
+ */
+async function visiblePresenceRows(userId: string): Promise<string[]> {
+  await db.query("SET ROLE authenticated");
+  try {
+    await db.query("SELECT set_config('request.jwt.claim.sub',$1,false)", [userId]);
+    const rows = await db.query<{ user_id: string }>("SELECT user_id FROM public.user_presence");
+    return rows.rows.map((row) => row.user_id).sort();
+  } finally {
+    await db.query("SELECT set_config('request.jwt.claim.sub','',false)");
+    await db.query("RESET ROLE");
+  }
+}
+
 let fake: PgSupabaseFake;
 
 beforeAll(async () => {
@@ -87,6 +104,7 @@ beforeAll(async () => {
   await db.exec(await readFile(new URL("20261216004227_restrict_trigger_function_execute.sql", baseDir), "utf8"));
   await db.exec(await readFile(new URL("20261216120000_auth_provisioning.sql", baseDir), "utf8"));
   await db.exec(stripRealtime(await readFile(new URL("20261216180000_social_notifications.sql", baseDir), "utf8")));
+  await db.exec(await readFile(new URL("20261216202000_search_presence_privacy.sql", baseDir), "utf8"));
 
   fake = new PgSupabaseFake(db);
   const admin = fake.client({ admin: true });
@@ -120,9 +138,9 @@ describe("live Edge Function social, notifications and continuity flow (two acco
   });
 
   it("searches users by username without exposing self or guests and rejects invalid terms", async () => {
-    const found = await ok<{ users: { id: string; username: string; relationship: string }[] }>(alice.session, "search_users", { query: "bob_" });
+    const found = await ok<{ users: { id: string; username: string; relationship: string; presence: string | null }[] }>(alice.session, "search_users", { query: "bob_" });
     expect(found.users.map((user) => user.id)).toEqual([bob.id]);
-    expect(found.users[0]).toMatchObject({ username: "Bob_Test01", relationship: "none" });
+    expect(found.users[0]).toMatchObject({ username: "Bob_Test01", relationship: "none", presence: null });
 
     const self = await ok<{ users: unknown[] }>(alice.session, "search_users", { query: "alice_test" });
     expect(self.users).toHaveLength(0);
@@ -134,6 +152,49 @@ describe("live Edge Function social, notifications and continuity flow (two acco
     expect(guest.identity).toBe("guest");
     const guestSearch = await ok<{ users: unknown[] }>(alice.session, "search_users", { query: "guest" });
     expect(guestSearch.users).toHaveLength(0);
+  });
+
+  it("never discloses a non-friend's presence in search results and keeps direct reads behind RLS", async () => {
+    // Real, fresh presence rows exist for all three accounts.
+    await ok(alice.session, "ping_presence", { away: false });
+    await ok(bob.session, "ping_presence", { away: false });
+    const liveRow = (await db.query<{ away: boolean; fresh: boolean }>(
+      `SELECT away, last_seen_at > clock_timestamp() - interval '45 seconds' AS fresh
+         FROM public.user_presence WHERE user_id=$1`,
+      [bob.id],
+    )).rows[0];
+    expect(liveRow).toEqual({ away: false, fresh: true });
+
+    // Alice is not friends with Bob: search returns the profile and the
+    // relationship, but the real presence must not leak (not even as offline).
+    const found = await ok<{ users: { id: string; relationship: string; presence: string | null }[] }>(
+      alice.session,
+      "search_users",
+      { query: "bob_" },
+    );
+    expect(found.users).toHaveLength(1);
+    expect(found.users[0]).toMatchObject({ id: bob.id, relationship: "none", presence: null });
+
+    // An explicit "away" heartbeat must not surface through search either.
+    await ok(bob.session, "ping_presence", { away: true });
+    const awaySearch = await ok<{ users: { presence: string | null }[] }>(alice.session, "search_users", { query: "bob_" });
+    expect(awaySearch.users[0].presence).toBeNull();
+    await ok(bob.session, "ping_presence", { away: false });
+
+    // Direct browser reads are still governed by the RLS policy: each user
+    // only ever sees their own presence row.
+    expect(await visiblePresenceRows(alice.id)).toEqual([alice.id]);
+    expect(await visiblePresenceRows(bob.id)).toEqual([bob.id]);
+    expect(await visiblePresenceRows(carol.id)).toEqual([]);
+
+    // Browser roles cannot call the SECURITY DEFINER search function directly;
+    // only the service-role Edge Function can reach it.
+    const grants = await db.query<{ anon: boolean; authenticated: boolean }>(
+      `SELECT
+         has_function_privilege('anon', 'public.vanta_search_users(uuid,text)', 'EXECUTE') AS anon,
+         has_function_privilege('authenticated', 'public.vanta_search_users(uuid,text)', 'EXECUTE') AS authenticated`,
+    );
+    expect(grants.rows[0]).toEqual({ anon: false, authenticated: false });
   });
 
   it("sends, deduplicates, accepts and protects friend requests", async () => {
@@ -167,6 +228,21 @@ describe("live Edge Function social, notifications and continuity flow (two acco
 
     const accepted = await ok<{ ok: boolean; status: string }>(bob.session, "friend_request_respond", { requestId, decision: "accept" });
     expect(accepted.status).toBe("accepted");
+
+    // Once the friendship exists, search discloses the friend's real presence
+    // and the RLS policy lets each friend read the other's presence row.
+    await ok(bob.session, "ping_presence", { away: false });
+    const friendSearch = await ok<{ users: { id: string; relationship: string; presence: string | null }[] }>(
+      alice.session,
+      "search_users",
+      { query: "bob_" },
+    );
+    expect(friendSearch.users[0]).toMatchObject({ id: bob.id, relationship: "friends", presence: "online" });
+    await ok(bob.session, "ping_presence", { away: true });
+    const awayFriendSearch = await ok<{ users: { presence: string | null }[] }>(alice.session, "search_users", { query: "bob_" });
+    expect(awayFriendSearch.users[0].presence).toBe("away");
+    await ok(bob.session, "ping_presence", { away: false });
+    expect(await visiblePresenceRows(alice.id)).toEqual([alice.id, bob.id].sort());
 
     const bobAfter = await ok<{ incomingRequests: unknown[]; friends: { profile: { id: string } }[] }>(bob.session, "social_state");
     expect(bobAfter.incomingRequests).toHaveLength(0);
@@ -425,6 +501,16 @@ describe("live Edge Function social, notifications and continuity flow (two acco
     expect(bobState.friends).toHaveLength(0);
     const removeAgain = await post(bob.session, "friend_remove", { userId: alice.id });
     expect(removeAgain.status).toBe(404);
+
+    // Removing the friendship closes the presence channel again: search stops
+    // disclosing the former friend's presence and RLS hides their row.
+    const afterRemove = await ok<{ users: { id: string; relationship: string; presence: string | null }[] }>(
+      bob.session,
+      "search_users",
+      { query: "alice_test" },
+    );
+    expect(afterRemove.users[0]).toMatchObject({ id: alice.id, relationship: "none", presence: null });
+    expect(await visiblePresenceRows(bob.id)).toEqual([bob.id]);
 
     // There is no client-writable notification action.
     const forged = await post(carol.session, "notifications_create", { userId: bob.id, kind: "game_finished" });
