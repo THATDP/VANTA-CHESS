@@ -285,7 +285,7 @@ async function createGuest(request: Request, body: Record<string, unknown>, svc:
   });
   if (error || !data.user) {
     if (error && isNameConflict(error.message)) return failure(409, "name_taken", "Esse nome de exibição já está em uso.");
-    console.error("[vanta-online] guest provisioning failed", error?.status ?? "unknown");
+    console.error("[vanta-online] guest provisioning failed", error?.status ?? "unknown", error?.message ?? error?.code ?? "no details");
     return failure(503, "guest_unavailable", "Não foi possível iniciar a sessão convidada agora.");
   }
   const session = await signInSession(svc.publicClient, email, password);
@@ -377,7 +377,7 @@ async function registerAccount(request: Request, body: Record<string, unknown>, 
   });
   if (error || !data.user) {
     if (error && isNameConflict(error.message)) return failure(409, "identity_taken", "Nome de usuário ou de exibição indisponível.");
-    console.error("[vanta-online] account provisioning failed", error?.status ?? "unknown");
+    console.error("[vanta-online] account provisioning failed", error?.status ?? "unknown", error?.message ?? error?.code ?? "no details");
     return failure(503, "registration_unavailable", "Não foi possível criar a conta agora.");
   }
 
@@ -421,7 +421,7 @@ async function convertGuest(request: Request, body: Record<string, unknown>, svc
   });
   if (error || !data.user) {
     if (error && isNameConflict(error.message)) return failure(409, "identity_taken", "Nome de usuário ou de exibição indisponível.");
-    console.error("[vanta-online] guest conversion failed", error?.status ?? "unknown");
+    console.error("[vanta-online] guest conversion failed", error?.status ?? "unknown", error?.message ?? error?.code ?? "no details");
     return failure(503, "conversion_unavailable", "Não foi possível converter a sessão agora.");
   }
 
