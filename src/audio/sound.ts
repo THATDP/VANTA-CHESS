@@ -9,23 +9,59 @@ type SoundKind = "move" | "capture" | "check" | "castle" | "promote" | "end" | "
 
 let ctx: AudioContext | null = null;
 let noiseBuffer: AudioBuffer | null = null;
+/**
+ * O Firefox bloqueia (e avisa no console) qualquer AudioContext criado ou
+ * retomado fora de um gesto do usuário. Por isso o contexto só é criado
+ * depois do primeiro gesto (toque, clique ou tecla) e a retomada acontece
+ * exclusivamente dentro desse gesto ou de ativação transitória do usuário.
+ */
+let gestureSeen = false;
+let listenersInstalled = false;
 
-function getCtx(): AudioContext | null {
+function audioCtor(): typeof AudioContext | null {
   if (typeof window === "undefined") return null;
-  if (!ctx) {
-    const Ctor =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor) return null;
-    try {
-      ctx = new Ctor();
-    } catch {
-      return null;
-    }
+  return (
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext ??
+    null
+  );
+}
+
+function ensureCtx(): AudioContext | null {
+  if (ctx) return ctx;
+  if (!gestureSeen) return null;
+  const Ctor = audioCtor();
+  if (!Ctor) return null;
+  try {
+    ctx = new Ctor();
+  } catch {
+    return null;
   }
-  if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
   return ctx;
 }
+
+function hasTransientActivation(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const activation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
+  return activation ? activation.isActive === true : false;
+}
+
+function unlock() {
+  gestureSeen = true;
+  const c = ensureCtx();
+  if (c && c.state === "suspended") void c.resume().catch(() => undefined);
+}
+
+function installUnlockListeners() {
+  if (typeof window === "undefined" || listenersInstalled) return;
+  listenersInstalled = true;
+  const options: AddEventListenerOptions = { passive: true, capture: true };
+  for (const type of ["pointerdown", "keydown", "touchstart", "click"] as const) {
+    window.addEventListener(type, unlock, options);
+  }
+}
+
+installUnlockListeners();
 
 function getNoise(c: AudioContext): AudioBuffer {
   if (!noiseBuffer) {
@@ -90,8 +126,16 @@ export function playSound(kind: SoundKind) {
     error: s.ui,
   };
   if (!allowed[kind]) return;
-  const c = getCtx();
+  // Antes de qualquer gesto o som é ignorado sem criar o AudioContext:
+  // nada de avisos de autoplay no console (e o motor não tem relação com isso).
+  const c = ensureCtx();
   if (!c) return;
+  if (c.state === "suspended") {
+    // Retomar fora de um gesto gera o aviso de autoplay do Firefox; só
+    // tentamos quando o navegador confirma ativação transitória do usuário.
+    if (!hasTransientActivation()) return;
+    void c.resume().catch(() => undefined);
+  }
   const master = c.createGain();
   master.gain.value = Math.max(0, Math.min(1, s.volume / 100)) * 0.9;
   master.connect(c.destination);
