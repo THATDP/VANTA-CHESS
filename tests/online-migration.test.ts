@@ -47,6 +47,10 @@ beforeAll(async () => {
   const pgliteCompatibleSql = migration.replace(/-- Games and moves use Postgres Changes[\s\S]*$/m, "");
   await db.exec(pgliteCompatibleSql);
 
+  const hardeningUrl = new URL("../supabase/migrations/20261216004227_restrict_trigger_function_execute.sql", import.meta.url);
+  const hardeningMigration = await (await import("node:fs/promises")).readFile(hardeningUrl, "utf8");
+  await db.exec(hardeningMigration);
+
   await insertGuest(WHITE, "White Player");
   await insertGuest(BLACK, "Black Player");
   await insertGuest(BYSTANDER, "Visitor");
@@ -57,6 +61,33 @@ afterAll(async () => {
 });
 
 describe("Supabase online migration", () => {
+  it("restricts API-role execution on trigger-only SECURITY DEFINER functions", async () => {
+    const grants = await db.query<{
+      created_anon: boolean;
+      created_authenticated: boolean;
+      updated_anon: boolean;
+      updated_authenticated: boolean;
+      result_anon: boolean;
+      result_authenticated: boolean;
+    }>(`
+      SELECT
+        has_function_privilege('anon', 'public.vanta_auth_user_created()', 'EXECUTE') AS created_anon,
+        has_function_privilege('authenticated', 'public.vanta_auth_user_created()', 'EXECUTE') AS created_authenticated,
+        has_function_privilege('anon', 'public.vanta_auth_user_updated()', 'EXECUTE') AS updated_anon,
+        has_function_privilege('authenticated', 'public.vanta_auth_user_updated()', 'EXECUTE') AS updated_authenticated,
+        has_function_privilege('anon', 'public.vanta_record_game_result()', 'EXECUTE') AS result_anon,
+        has_function_privilege('authenticated', 'public.vanta_record_game_result()', 'EXECUTE') AS result_authenticated
+    `);
+    expect(grants.rows[0]).toEqual({
+      created_anon: false,
+      created_authenticated: false,
+      updated_anon: false,
+      updated_authenticated: false,
+      result_anon: false,
+      result_authenticated: false,
+    });
+  });
+
   it("enforces atomic database-backed rate limits", async () => {
     const attempts: boolean[] = [];
     for (let index = 0; index < 4; index += 1) {
