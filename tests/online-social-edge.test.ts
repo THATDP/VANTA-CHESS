@@ -99,12 +99,13 @@ beforeAll(async () => {
     $$;
   `);
   const baseDir = new URL("../supabase/migrations/", import.meta.url);
-  const stripRealtime = (sql: string) => sql.replace(/-- (?:Games and moves|Social tables) use Postgres Changes[\s\S]*$/m, "");
+  const stripRealtime = (sql: string) => sql.replace(/-- (?:Games and moves|Social tables|Chat tables) use Postgres Changes[\s\S]*$/m, "");
   await db.exec(stripRealtime(await readFile(new URL("20261215204011_online_chess.sql", baseDir), "utf8")));
   await db.exec(await readFile(new URL("20261216004227_restrict_trigger_function_execute.sql", baseDir), "utf8"));
   await db.exec(await readFile(new URL("20261216120000_auth_provisioning.sql", baseDir), "utf8"));
   await db.exec(stripRealtime(await readFile(new URL("20261216180000_social_notifications.sql", baseDir), "utf8")));
   await db.exec(await readFile(new URL("20261216202000_search_presence_privacy.sql", baseDir), "utf8"));
+  await db.exec(stripRealtime(await readFile(new URL("20261216230000_chat_review.sql", baseDir), "utf8")));
 
   fake = new PgSupabaseFake(db);
   const admin = fake.client({ admin: true });
@@ -517,6 +518,92 @@ describe("live Edge Function social, notifications and continuity flow (two acco
     expect(forged.status).toBe(404);
     const forgedRead = await post(carol.session, "notifications_read", { ids: [] });
     expect(forgedRead.status).toBe(400);
+  });
+
+  it("runs chat reads and sends through the Edge Function with server-side validation", async () => {
+    // Carol is not Alice's friend and never sent a message yet: global chat is
+    // open to any signed-in profile, DMs are not.
+    const globalPage = await ok<{
+      conversation: { id: string; kind: string };
+      messages: { id: string; body: string; sender: { id: string; displayName: string } }[];
+      unread: number;
+      hasMore: boolean;
+    }>(carol.session, "chat_messages", { kind: "global" });
+    expect(globalPage.conversation.kind).toBe("global");
+    expect(globalPage.messages).toEqual([]);
+    expect(globalPage.hasMore).toBe(false);
+
+    const sent = await ok<{ duplicate: boolean; message: { id: string; body: string; sender: { id: string; displayName: string } } }>(
+      carol.session,
+      "chat_send",
+      { kind: "global", body: "  Olá @alice_test01  ", clientId: "11111111-2222-4333-8444-555555555555" },
+    );
+    expect(sent.duplicate).toBe(false);
+    expect(sent.message.body).toBe("Olá @alice_test01");
+    expect(sent.message.sender).toMatchObject({ id: carol.id, displayName: "Carol Test" });
+
+    // The same clientId is an idempotent retry (duplicate, same row).
+    const retried = await ok<{ duplicate: boolean; message: { id: string } }>(carol.session, "chat_send", {
+      kind: "global",
+      body: "Olá @alice_test01",
+      clientId: "11111111-2222-4333-8444-555555555555",
+    });
+    expect(retried.duplicate).toBe(true);
+    expect(retried.message.id).toBe(sent.message.id);
+
+    // The burst limit rejects immediate consecutive sends.
+    const tooFast = await post(carol.session, "chat_send", { kind: "global", body: "segunda mensagem" });
+    expect(tooFast.status).toBe(429);
+
+    // Alice got a mention notification with the conversation attached.
+    const aliceNotes = await ok<{ notifications: { kind: string; conversationId: string | null; metadata: { preview?: string } }[] }>(
+      alice.session,
+      "notifications",
+    );
+    const mention = aliceNotes.notifications.find((item) => item.kind === "mention_received");
+    expect(mention).toBeTruthy();
+    expect(mention?.metadata.preview).toContain("Olá @alice_test01");
+
+    // Validation failures never reach the database.
+    const empty = await post(alice.session, "chat_send", { kind: "global", body: "   " });
+    expect(empty.status).toBe(400);
+    const tooLong = await post(alice.session, "chat_send", { kind: "global", body: "x".repeat(1001) });
+    expect(tooLong.status).toBe(400);
+    const badDm = await post(alice.session, "chat_messages", { kind: "dm", peerId: "not-a-uuid" });
+    expect(badDm.status).toBe(400);
+    const badKind = await post(alice.session, "chat_messages", { kind: "everyone" });
+    expect(badKind.status).toBe(400);
+    const badCursor = await post(alice.session, "chat_messages", { kind: "global", before: "yesterday" });
+    expect(badCursor.status).toBe(400);
+    const badBlock = await post(alice.session, "chat_set_block", { userId: "nope", blocked: true });
+    expect(badBlock.status).toBe(400);
+    const badReport = await post(alice.session, "chat_report_message", { messageId: sent.message.id, reason: "nope" });
+    expect(badReport.status).toBe(400);
+    const noAuth = await post(null, "chat_messages", { kind: "global" });
+    expect(noAuth.status).toBe(401);
+
+    // Alice and Bob are no longer friends: the Edge Function refuses the DM.
+    const notFriends = await post(alice.session, "chat_messages", { kind: "dm", peerId: bob.id });
+    expect(notFriends.status).toBe(403);
+    expect(notFriends.payload.code).toBe("not_friends");
+    const openDm = await post(alice.session, "chat_open_dm", { peerId: bob.id });
+    expect(openDm.status).toBe(403);
+
+    // Reading the global chat again now returns Carol's message (and the
+    // unread counter for Alice, who never opened it after the mention).
+    const after = await ok<{ messages: { body: string }[]; unread: number }>(alice.session, "chat_messages", { kind: "global" });
+    expect(after.messages.map((item) => item.body)).toContain("Olá @alice_test01");
+    expect(after.unread).toBeGreaterThanOrEqual(1);
+    const read = await ok<{ unread: number; lastReadAt: string }>(alice.session, "chat_mark_read", {
+      conversationId: globalPage.conversation.id,
+      messageId: sent.message.id,
+    });
+    expect(read.unread).toBe(0);
+    const noteAfterRead = await ok<{ notifications: { kind: string; conversationId: string | null; readAt: string | null }[] }>(
+      alice.session,
+      "notifications",
+    );
+    expect(noteAfterRead.notifications.find((item) => item.kind === "mention_received")?.readAt).toBeTruthy();
   });
 
   it("rejects unauthenticated social actions and malformed payloads", async () => {

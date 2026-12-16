@@ -47,6 +47,9 @@ import {
   type MoveJudgement,
 } from "@/engine/eval";
 import { evaluatePosition, getCachedEval, terminalScore, type PositionEval } from "@/engine/review";
+import { reviewGame, buildRetryPrompts, type GameReview, type RetryPrompt } from "@/analysis/gameReview";
+import { GameReviewPanel } from "./GameReviewPanel";
+import { RetryTrainer } from "./RetryTrainer";
 import type { Score } from "@/engine/uci";
 import { outcomeOfFen } from "@/core/chess/position";
 import { useAnalysis, useEngineSnapshot } from "@/hooks/useAnalysis";
@@ -63,6 +66,8 @@ interface Source {
   result: GameResult;
   orientation: Color;
   savedId?: string;
+  /** FEN before the first move (standard start unless imported otherwise). */
+  startFen?: string;
 }
 
 const FREE_SOURCE: Source = {
@@ -96,6 +101,8 @@ export function AnalysisView() {
   const [autoplay, setAutoplay] = useState(false);
   const [evals, setEvals] = useState<Record<number, PositionEval>>({});
   const [review, setReview] = useState<{ running: boolean; done: number; total: number } | null>(null);
+  const [gameReview, setGameReview] = useState<GameReview | null>(null);
+  const [retryIndex, setRetryIndex] = useState<number | null>(null);
   const reviewSignal = useRef({ cancelled: false });
 
   const node = tree.nodes[nodeId] ?? tree.nodes[ROOT];
@@ -127,8 +134,10 @@ export function AnalysisView() {
       setNodeId(ROOT);
       setEvals({});
       setReview(null);
+      setGameReview(null);
+      setRetryIndex(null);
       setFlip(false);
-      setSource({ title: p.title, headers: p.headers, result: p.result, orientation: p.orientation ?? "w", savedId: p.savedId });
+      setSource({ title: p.title, headers: p.headers, result: p.result, orientation: p.orientation ?? "w", savedId: p.savedId, startFen: p.startFen });
     },
     [],
   );
@@ -252,8 +261,22 @@ export function AnalysisView() {
     reviewSignal.current.cancelled = true;
     reviewSignal.current = sig;
     setEngineOn(false);
-    setReview({ running: true, done: 0, total: main.length });
+    setReview({ running: true, done: 0, total: main.length + 1 });
+    setGameReview(null);
+    setRetryIndex(null);
+    const collected: Record<number, PositionEval> = {};
     try {
+      // The root of the tree is the position before the first mainline move.
+      const rootEval = await evaluatePosition(
+        tree.nodes[ROOT].fen,
+        { depth: es.reviewDepth, movetime: 2000, hashMb: es.hashMb },
+        sig,
+      );
+      if (rootEval && !sig.cancelled) {
+        collected[ROOT] = rootEval;
+        setEvals((prev) => ({ ...prev, [ROOT]: rootEval }));
+        setReview({ running: true, done: 1, total: main.length + 1 });
+      }
       for (let i = 0; i < main.length; i++) {
         if (sig.cancelled) break;
         const id = main[i];
@@ -263,8 +286,35 @@ export function AnalysisView() {
           sig,
         );
         if (!ev || sig.cancelled) break;
+        collected[id] = ev;
         setEvals((prev) => ({ ...prev, [id]: ev }));
-        setReview({ running: true, done: i + 1, total: main.length });
+        setReview({ running: true, done: i + 2, total: main.length + 1 });
+      }
+      if (!sig.cancelled) {
+        const movesForReview = main.map((id) => tree.nodes[id].move).filter(Boolean) as import("@/core/chess/types").MoveRecord[];
+        if (movesForReview.length === main.length && main.length > 0) {
+          const startFen = tree.nodes[ROOT].fen;
+          const fenBefore = main.map((_, index) => tree.nodes[index === 0 ? ROOT : main[index - 1]].fen);
+          // Engine evals indexed by ply: 0 = before the first move, i = after ply i.
+          const evalsByPly: Record<number, PositionEval> = {};
+          if (collected[ROOT]) evalsByPly[0] = collected[ROOT];
+          for (let i = 0; i < main.length; i++) {
+            const ev = collected[main[i]];
+            if (ev) evalsByPly[i + 1] = ev;
+          }
+          const evalsByIndex = Array.from({ length: movesForReview.length + 1 }, (_, index) => {
+            const entry = evalsByPly[index];
+            return entry ? { score: entry.score, best: entry.best } : null;
+          });
+          const built = reviewGame({
+            moves: movesForReview,
+            evals: evalsByIndex,
+            result: source.result,
+            startFen,
+            resolveSan: (ply, uci) => uciLineToSan(fenBefore[ply - 1] ?? startFen, [uci], 1)[0] ?? null,
+          });
+          setGameReview(built);
+        }
       }
     } catch (e) {
       ui.toast(e instanceof Error ? e.message : "A revisão falhou.", "error");
@@ -322,6 +372,27 @@ export function AnalysisView() {
 
   const graphEvals = useMemo(() => main.map((id) => evals[id]?.score ?? null), [main, evals]);
   const graphCurrent = Math.max(0, main.indexOf(node.id));
+
+  const reviewMoves = useMemo(
+    () => main.map((id) => tree.nodes[id].move).filter(Boolean) as import("@/core/chess/types").MoveRecord[],
+    [main, tree],
+  );
+  const retryPrompts = useMemo<RetryPrompt[]>(() => {
+    if (!gameReview) return [];
+    return buildRetryPrompts(gameReview, reviewMoves, tree.nodes[ROOT].fen);
+  }, [gameReview, reviewMoves, tree]);
+  const currentPly = node.id === ROOT ? 0 : main.indexOf(node.id) + 1;
+  const goToPly = useCallback(
+    (ply: number) => {
+      if (ply <= 0) {
+        goTo(ROOT, true);
+        return;
+      }
+      const id = main[ply - 1];
+      if (id !== undefined) goTo(id, true);
+    },
+    [goTo, main],
+  );
 
   /* ─────── anotação do lance atual ─────── */
   const myJudgement = judgements[node.id];
@@ -389,6 +460,7 @@ export function AnalysisView() {
 
   const isVariation = node.parent !== null && tree.nodes[node.parent].children[0] !== node.id;
   const canDelete = node.id !== ROOT;
+  const activeRetry = retryIndex !== null ? retryPrompts[retryIndex] ?? null : null;
 
   const sideInfo = (c: Color) => {
     const h = source.headers;
@@ -599,7 +671,27 @@ export function AnalysisView() {
       </div>
 
       {/* revisão */}
-      {review && (
+      {gameReview && retryIndex === null && (
+        <GameReviewPanel
+          review={gameReview}
+          moves={reviewMoves}
+          startFen={tree.nodes[ROOT].fen}
+          mainIds={[ROOT, ...main]}
+          evals={[evals[ROOT] ?? null, ...main.map((id) => evals[id] ?? null)]}
+          currentPly={currentPly}
+          onGoToPly={(ply) => goToPly(ply)}
+          onStartRetry={(prompt) => {
+            const index = retryPrompts.findIndex((item) => item.ply === prompt.ply);
+            setRetryIndex(Math.max(0, index));
+          }}
+          onStartReview={() => void startReview()}
+          reviewing={!!review?.running}
+          progress={review ? { done: review.done, total: review.total } : null}
+          onStopReview={stopReview}
+          canExport={!review?.running && gameReview.moves.length > 0}
+        />
+      )}
+      {review && !gameReview && (
         <section className="rounded-2xl bg-raised p-3" aria-label="Revisão da partida">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-sm font-medium">Revisão da partida</span>
@@ -731,7 +823,17 @@ export function AnalysisView() {
         top={bar(opposite(orientation))}
         bottom={bar(orientation)}
         evalBar={es.showEvalBar ? <EvalBar score={currentScore} orientation={orientation} unit={es.evalUnit} /> : undefined}
-        board={
+        board={activeRetry ? (
+          <RetryTrainer
+            key={`${activeRetry.ply}:${activeRetry.fen}`}
+            prompt={activeRetry}
+            index={retryIndex ?? 0}
+            total={retryPrompts.length}
+            onNext={() => setRetryIndex((value) => (value === null ? null : Math.min(retryPrompts.length - 1, value + 1)))}
+            onPrevious={() => setRetryIndex((value) => (value === null ? null : Math.max(0, value - 1)))}
+            onClose={() => setRetryIndex(null)}
+          />
+        ) : (
           <div className="relative">
             <Board
               fen={fen}
@@ -751,7 +853,7 @@ export function AnalysisView() {
               </div>
             )}
           </div>
-        }
+        )}
         panel={<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{panel}</div>}
       />
       <Modal

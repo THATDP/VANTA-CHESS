@@ -84,7 +84,7 @@ export function groupNotificationsByDay(items: readonly OnlineNotification[], no
 export interface NotificationCopy {
   title: string;
   body: string;
-  tone: "friend" | "invite" | "game" | "result";
+  tone: "friend" | "invite" | "game" | "result" | "chat";
 }
 
 export function notificationCopy(notification: OnlineNotification): NotificationCopy {
@@ -137,6 +137,22 @@ export function notificationCopy(notification: OnlineNotification): Notification
         tone: "invite",
       };
     }
+    case "dm_message": {
+      const preview = typeof meta.preview === "string" ? meta.preview : "";
+      return {
+        title: `Mensagem de ${actor}`,
+        body: preview ? `${actor}: ${preview}` : `${actor} enviou uma mensagem direta.`,
+        tone: "chat",
+      };
+    }
+    case "mention_received": {
+      const preview = typeof meta.preview === "string" ? meta.preview : "";
+      return {
+        title: `${actor} mencionou você`,
+        body: preview ? `${actor} no chat global: ${preview}` : `${actor} mencionou você no chat global.`,
+        tone: "chat",
+      };
+    }
     default:
       return { title: "Notificação", body: `${actor}`, tone: "game" };
   }
@@ -146,10 +162,21 @@ export function notificationCopy(notification: OnlineNotification): Notification
 export type NotificationTarget =
   | { kind: "game"; gameId: string }
   | { kind: "social"; inviteId?: string }
+  | { kind: "dm"; peerId: string | null }
+  | { kind: "global-chat" }
   | { kind: "none" };
 
 export function notificationTarget(notification: OnlineNotification): NotificationTarget {
   switch (notification.kind) {
+    case "dm_message":
+    case "mention_received": {
+      const meta = notification.metadata ?? {};
+      if (notification.kind === "dm_message") {
+        return { kind: "dm", peerId: notification.actor?.id ?? null };
+      }
+      const peer = typeof meta.peerId === "string" ? meta.peerId : null;
+      return notification.conversationId ? { kind: "global-chat" } : { kind: "dm", peerId: peer };
+    }
     case "opponent_moved":
     case "opponent_left":
     case "game_finished":

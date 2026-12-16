@@ -11,7 +11,10 @@ import { terminationLabel } from "@/online/presentation";
 import { OnlineAvatar } from "./OnlineAvatar";
 import { OnlineProfileCard } from "./OnlineProfileCard";
 import { MyGamesSection } from "./MyGamesSection";
+import { OnlineDmSection } from "./OnlineDmSection";
+import { OnlineGlobalChat } from "./OnlineGlobalChat";
 import { OnlineSocialPanel } from "./OnlineSocialPanel";
+import type { SocialProfile } from "@/online/types";
 
 function prettyTime(initialMs: number, incrementMs: number): string {
   if (initialMs <= 0) return "Sem relógio";
@@ -31,13 +34,18 @@ export function OnlineLobby({
   onProfileChanged,
   onSignOut,
   onOpenGame,
+  onOpenProfile,
   focus,
+  focusDm,
 }: {
   profile: OnlineProfile;
   onProfileChanged: (profile: OnlineProfile) => void;
   onSignOut: () => void;
   onOpenGame: (id: string) => void;
+  onOpenProfile?: (profile: SocialProfile) => void;
   focus?: "friends" | "invites";
+  /** Peer requested from a DM notification or `?dm=` link. */
+  focusDm?: string | null;
 }) {
   const ui = useUi();
   const [timeControlId, setTimeControlId] = useState("3+2");
@@ -48,8 +56,33 @@ export function OnlineLobby({
   const [busy, setBusy] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [eventPeer, setEventPeer] = useState<string | null>(null);
+  const dmPeer = eventPeer ?? focusDm ?? null;
+  const [dmUnread, setDmUnread] = useState(0);
 
   const control = useMemo(() => getTimeControl(timeControlId), [timeControlId]);
+
+  // Cross-screen navigation: "Mensagem" on a friend row and notification taps.
+  useEffect(() => {
+    const onOpenDm = (event: Event) => {
+      const peerId = (event as CustomEvent<string>).detail;
+      if (typeof peerId === "string" && peerId) {
+        setEventPeer(peerId);
+        requestAnimationFrame(() => {
+          document.getElementById("online-dms")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+      }
+    };
+    const onOpenChat = () => {
+      document.getElementById("online-chat")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    window.addEventListener("vanta:open-dm", onOpenDm);
+    window.addEventListener("vanta:open-chat", onOpenChat);
+    return () => {
+      window.removeEventListener("vanta:open-dm", onOpenDm);
+      window.removeEventListener("vanta:open-chat", onOpenChat);
+    };
+  }, []);
 
   const refresh = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -112,6 +145,13 @@ export function OnlineLobby({
     } finally {
       setBusy(null);
     }
+  };
+
+  const messageFriend = (friend: SocialProfile) => {
+    setEventPeer(friend.id);
+    requestAnimationFrame(() => {
+      document.getElementById("online-dms")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   };
 
   const joinPublic = async (id: string) => {
@@ -242,7 +282,17 @@ export function OnlineLobby({
 
           <MyGamesSection userId={profile.id} onOpenGame={onOpenGame} />
 
-          <OnlineSocialPanel focus={focus} onOpenGame={onOpenGame} />
+          <OnlineSocialPanel focus={focus} onOpenGame={onOpenGame} onMessage={messageFriend} />
+
+          <OnlineDmSection
+            profile={profile}
+            focusDm={dmPeer}
+            onFocusHandled={() => setEventPeer(null)}
+            onOpenProfile={onOpenProfile}
+            onUnreadChange={setDmUnread}
+          />
+
+          <OnlineGlobalChat profile={profile} onOpenProfile={onOpenProfile} />
 
           <section aria-labelledby="public-rooms-title">
             <div className="mb-3 flex items-end justify-between gap-3">

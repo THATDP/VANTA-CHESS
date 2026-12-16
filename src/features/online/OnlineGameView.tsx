@@ -17,7 +17,8 @@ import type { ClockSnapshot } from "@/core/controller/types";
 import { buildPgn, pgnDate } from "@/core/chess/pgn";
 import { onlineAction, loadOnlineGame } from "@/online/client";
 import { markGameNotificationsRead, setPresenceFromEvent } from "@/online/hub";
-import type { OnlineActionError, OnlineGame } from "@/online/types";
+import type { OnlineActionError, OnlineGame, OnlineProfile } from "@/online/types";
+import { OnlineGameChat } from "./OnlineGameChat";
 import { supabase } from "@/online/supabase";
 import { useSettings } from "@/settings/store";
 import { copyText, downloadText } from "@/utils/files";
@@ -55,10 +56,13 @@ function resultHeading(game: OnlineGame, userId: string): string {
 export function OnlineGameView({
   gameId,
   userId,
+  profile,
   onExit,
 }: {
   gameId: string;
   userId: string;
+  /** Signed-in profile, required for the in-game chat identity. */
+  profile?: OnlineProfile | null;
   onExit: () => void;
 }) {
   const settings = useSettings();
@@ -374,6 +378,8 @@ export function OnlineGameView({
   const showMoves = settings.interface.showMoveList;
   const playerLabel = myColor === "w" ? game?.white?.name : myColor === "b" ? game?.black?.name : null;
   const opponentOnline = myColor === "w" ? game?.black?.online : myColor === "b" ? game?.white?.online : false;
+  const opponentName = myColor === "w" ? game?.black?.name ?? null : myColor === "b" ? game?.white?.name ?? null : game?.white?.name ?? game?.black?.name ?? null;
+  const isParticipant = myColor !== null;
 
   if (loading && !game) {
     return <div className="grid min-h-[60dvh] place-items-center"><div className="flex items-center gap-3 text-sm text-dim"><span className="spinner" /> Reconectando à partida…</div></div>;
@@ -501,6 +507,14 @@ export function OnlineGameView({
         </button>
         {game.status === "finished" && <button type="button" className="btn btn-primary btn-sm col-span-2" onClick={onExit}><Icon name="plus" size={16} /> Voltar ao lobby</button>}
       </div>
+      {profile && isParticipant && (
+        <OnlineGameChat
+          gameId={game.id}
+          profile={profile}
+          opponentName={opponentName}
+          statusLabel={game.status}
+        />
+      )}
       {playerLabel && <p className="text-center text-xs text-faint">Conectado como {playerLabel}</p>}
     </div>
   );

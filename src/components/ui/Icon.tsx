@@ -135,6 +135,9 @@ const PATHS = {
       <path d="m4 7.5 8 6 8-6" />
     </>
   ),
+  chat: (
+    <path d="M4 5.5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4.5 3.5V16.5H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z" />
+  ),
 } as const;
 
 export type IconName = keyof typeof PATHS;

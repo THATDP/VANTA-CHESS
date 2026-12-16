@@ -7,6 +7,16 @@ import {
   type SmokeCleanupProfile,
 } from "./cleanup.ts";
 import { markReadRequest, normalizedSearchTerm, presenceAway, validUuid } from "./social.ts";
+import {
+  chatErrorCopy,
+  chatPageLimit,
+  normalizeChatBody,
+  validChatCursor,
+  validChatKind,
+  validChatUuid,
+  validReportDetail,
+  validReportReason,
+} from "./chat.ts";
 
 const ENV = typeof Deno !== "undefined" ? Deno.env : { get: (_name: string) => undefined };
 const CORS_HEADERS = {
@@ -1140,6 +1150,238 @@ async function route(request: Request): Promise<Response> {
         updated: typeof payload.updated === "number" ? payload.updated : 0,
         unread: typeof payload.unread === "number" ? payload.unread : 0,
       });
+    }
+    /* ───────────── Chat (global, partida, DM) ─────────────
+       The sender is always the authenticated userId from the JWT. The
+       conversation kind, membership and moderation rules are resolved by the
+       vanta_chat_* SQL functions; nothing here trusts a client-supplied id. */
+    case "chat_messages": {
+      if (!await consumeLimit(svc.admin, `chat-read:${userId}`, 240, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas leituras de chat. Aguarde um minuto.");
+      }
+      const kind = validChatKind(body.kind);
+      const conversationId = validChatUuid(body.conversationId);
+      if (!kind && !conversationId) return failure(400, "invalid_chat", "Conversa inválida.");
+      if (body.conversationId !== undefined && body.conversationId !== null && !conversationId) {
+        return failure(400, "invalid_chat", "Conversa inválida.");
+      }
+      const peerId = validChatUuid(body.peerId);
+      const gameId = validChatUuid(body.gameId);
+      if (kind === "dm" && !conversationId && !peerId) return failure(400, "invalid_chat", "Escolha um amigo para abrir a conversa.");
+      if (kind === "game" && !conversationId && !gameId) return failure(400, "invalid_chat", "Partida inválida.");
+      if (kind !== "dm" && kind !== "game" && body.peerId != null && !peerId) return failure(400, "invalid_chat", "Jogador inválido.");
+      if (kind === "dm" && body.peerId != null && !peerId) return failure(400, "invalid_chat", "Jogador inválido.");
+      const before = validChatCursor(body.before);
+      if (body.before != null && !before) return failure(400, "invalid_chat", "Página inválida.");
+      const beforeId = before ? validChatUuid(body.beforeId) : null;
+      const { data, error } = await svc.admin.rpc("vanta_chat_messages", {
+        p_user_id: userId,
+        p_kind: kind ?? null,
+        p_conversation_id: conversationId,
+        p_peer_id: peerId,
+        p_game_id: gameId,
+        p_before: before,
+        p_before_id: beforeId,
+        p_limit: chatPageLimit(body.limit),
+      });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível carregar as mensagens agora.");
+      const result = data as { ok?: boolean; reason?: string };
+      if (result.ok !== true) {
+        const copy = chatErrorCopy(result.reason);
+        return failure(copy.status, copy.code, copy.message);
+      }
+      return jsonResponse(data as Record<string, unknown>);
+    }
+    case "chat_send": {
+      if (!await consumeLimit(svc.admin, `chat-send:${userId}`, 30, 60 * 1000)) {
+        return failure(429, "rate_limited", "Você enviou muitas mensagens em pouco tempo. Aguarde um minuto.");
+      }
+      if (!await consumeLimit(svc.admin, `chat-send-burst:${userId}`, 6, 10 * 1000)) {
+        return failure(429, "chat_too_fast", "Aguarde alguns segundos antes de enviar outra mensagem.");
+      }
+      const normalized = normalizeChatBody(body.body);
+      if (!normalized.ok) return failure(400, "invalid_message", "Mensagem inválida: use de 1 a 1000 caracteres.");
+      const conversationId = validChatUuid(body.conversationId);
+      const clientId = validChatUuid(body.clientId);
+      const replyTo = validChatUuid(body.replyToId);
+      if (body.conversationId != null && !conversationId) return failure(400, "invalid_chat", "Conversa inválida.");
+      if (body.clientId != null && !clientId) return failure(400, "invalid_chat", "Identificador de mensagem inválido.");
+      if (body.replyToId != null && !replyTo) return failure(400, "invalid_chat", "Mensagem respondida inválida.");
+      let targetConversation = conversationId;
+      if (!targetConversation) {
+        const kind = validChatKind(body.kind);
+        const peerId = validChatUuid(body.peerId);
+        const gameId = validChatUuid(body.gameId);
+        if (kind === "global") {
+          const { data: globalData, error: globalError } = await svc.admin.rpc("vanta_chat_messages", {
+            p_user_id: userId, p_kind: "global", p_conversation_id: null, p_peer_id: null, p_game_id: null,
+            p_before: null, p_before_id: null, p_limit: 10,
+          });
+          const globalConv = (globalData as { conversation?: { id?: string } } | null)?.conversation?.id;
+          if (globalError || !globalConv) return failure(503, "chat_unavailable", "O chat global não está disponível agora.");
+          targetConversation = globalConv;
+        } else if (kind === "dm" && peerId) {
+          const { data: openData, error: openError } = await svc.admin.rpc("vanta_chat_open_dm", {
+            p_user_id: userId, p_peer_id: peerId,
+          });
+          if (openError) return failure(503, "chat_unavailable", "Não foi possível abrir a conversa agora.");
+          const opened = openData as { ok?: boolean; reason?: string; conversation_id?: string };
+          if (opened.ok !== true || !opened.conversation_id) {
+            const copy = chatErrorCopy(opened.reason);
+            return failure(copy.status, copy.code, copy.message);
+          }
+          targetConversation = opened.conversation_id;
+        } else if (kind === "game" && gameId) {
+          const { data: gameData, error: gameError } = await svc.admin.rpc("vanta_chat_messages", {
+            p_user_id: userId, p_kind: "game", p_conversation_id: null, p_peer_id: null, p_game_id: gameId,
+            p_before: null, p_before_id: null, p_limit: 10,
+          });
+          const gameConv = (gameData as { ok?: boolean; reason?: string; conversation?: { id?: string } } | null);
+          if (gameError) return failure(503, "chat_unavailable", "Não foi possível abrir o chat da partida agora.");
+          if (gameConv?.ok === true && gameConv.conversation?.id) targetConversation = gameConv.conversation.id;
+          else {
+            const copy = chatErrorCopy(gameConv?.reason);
+            return failure(copy.status, copy.code, copy.message);
+          }
+        } else {
+          return failure(400, "invalid_chat", "Conversa inválida.");
+        }
+      }
+      const { data, error } = await svc.admin.rpc("vanta_chat_send", {
+        p_user_id: userId,
+        p_conversation_id: targetConversation,
+        p_body: normalized.body,
+        p_client_id: clientId,
+        p_reply_to: replyTo,
+      });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "A mensagem não pôde ser enviada agora.");
+      const result = data as { ok?: boolean; reason?: string; duplicate?: boolean; message?: unknown };
+      if (result.ok !== true) {
+        const copy = chatErrorCopy(result.reason);
+        return failure(copy.status, copy.code, copy.message);
+      }
+      return jsonResponse({ ok: true, duplicate: result.duplicate === true, message: result.message });
+    }
+    case "chat_mark_read": {
+      const conversationId = validChatUuid(body.conversationId);
+      if (!conversationId) return failure(400, "invalid_chat", "Conversa inválida.");
+      const messageId = validChatUuid(body.messageId);
+      if (body.messageId != null && !messageId) return failure(400, "invalid_chat", "Mensagem inválida.");
+      const { data, error } = await svc.admin.rpc("vanta_chat_mark_read", {
+        p_user_id: userId, p_conversation_id: conversationId, p_message_id: messageId,
+      });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível marcar a conversa como lida.");
+      const result = data as { ok?: boolean; reason?: string; unread?: number; lastReadAt?: string };
+      if (result.ok !== true) {
+        const copy = chatErrorCopy(result.reason);
+        return failure(copy.status, copy.code, copy.message);
+      }
+      return jsonResponse({ ok: true, unread: typeof result.unread === "number" ? result.unread : 0, lastReadAt: result.lastReadAt ?? null });
+    }
+    case "chat_delete_message": {
+      if (!await consumeLimit(svc.admin, `chat-moderate:${userId}`, 30, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas ações de moderação. Aguarde um minuto.");
+      }
+      const messageId = validChatUuid(body.messageId);
+      if (!messageId) return failure(400, "invalid_chat", "Mensagem inválida.");
+      const { data, error } = await svc.admin.rpc("vanta_chat_delete_message", { p_user_id: userId, p_message_id: messageId });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível apagar a mensagem agora.");
+      const result = data as { ok?: boolean; reason?: string; message?: unknown };
+      if (result.ok !== true) {
+        const copy = chatErrorCopy(result.reason);
+        return failure(copy.status, copy.code, copy.message);
+      }
+      return jsonResponse({ ok: true, message: result.message });
+    }
+    case "chat_edit_message": {
+      if (!await consumeLimit(svc.admin, `chat-moderate:${userId}`, 30, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas ações de chat. Aguarde um minuto.");
+      }
+      const messageId = validChatUuid(body.messageId);
+      if (!messageId) return failure(400, "invalid_chat", "Mensagem inválida.");
+      const normalized = normalizeChatBody(body.body);
+      if (!normalized.ok) return failure(400, "invalid_message", "Mensagem inválida: use de 1 a 1000 caracteres.");
+      const { data, error } = await svc.admin.rpc("vanta_chat_edit_message", {
+        p_user_id: userId, p_message_id: messageId, p_body: normalized.body,
+      });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível editar a mensagem agora.");
+      const result = data as { ok?: boolean; reason?: string; message?: unknown };
+      if (result.ok !== true) {
+        const copy = chatErrorCopy(result.reason);
+        return failure(copy.status, copy.code, copy.message);
+      }
+      return jsonResponse({ ok: true, message: result.message });
+    }
+    case "chat_report_message": {
+      if (!await consumeLimit(svc.admin, `chat-report:${userId}`, 10, 10 * 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas denúncias. Aguarde antes de denunciar novamente.");
+      }
+      const messageId = validChatUuid(body.messageId);
+      const reason = validReportReason(body.reason);
+      const detail = validReportDetail(body.detail);
+      if (!messageId || !reason) return failure(400, "invalid_report", "Escolha uma mensagem e um motivo válido para a denúncia.");
+      if (!detail.ok) return failure(400, "invalid_report", "Detalhe da denúncia inválido (máximo de 300 caracteres).");
+      const { data, error } = await svc.admin.rpc("vanta_chat_report_message", {
+        p_user_id: userId, p_message_id: messageId, p_reason: reason, p_detail: detail.detail,
+      });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível registrar a denúncia agora.");
+      const result = data as { ok?: boolean; reason?: string; report_id?: string };
+      if (result.ok !== true) {
+        const copy = chatErrorCopy(result.reason);
+        return failure(copy.status, copy.code, copy.message);
+      }
+      return jsonResponse({ ok: true, reportId: result.report_id ?? null });
+    }
+    case "chat_set_block": {
+      if (!await consumeLimit(svc.admin, `chat-block:${userId}`, 30, 10 * 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas alterações de bloqueio. Aguarde alguns minutos.");
+      }
+      const targetId = validChatUuid(body.userId);
+      if (!targetId) return failure(400, "invalid_user", "Jogador inválido.");
+      const blocked = body.blocked === true;
+      const { data, error } = await svc.admin.rpc("vanta_chat_set_block", {
+        p_user_id: userId, p_target_id: targetId, p_blocked: blocked,
+      });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível atualizar o bloqueio agora.");
+      const result = data as { ok?: boolean; reason?: string; blocked?: boolean };
+      if (result.ok !== true) {
+        const copy = chatErrorCopy(result.reason);
+        return failure(copy.status, copy.code, copy.message);
+      }
+      return jsonResponse({ ok: true, blocked: result.blocked === true });
+    }
+    case "chat_block_list": {
+      const { data, error } = await svc.admin.rpc("vanta_chat_block_list", { p_user_id: userId });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível carregar seus bloqueios agora.");
+      const payload = data as { blocked?: unknown };
+      return jsonResponse({ blocked: Array.isArray(payload.blocked) ? payload.blocked : [] });
+    }
+    case "chat_dm_list": {
+      if (!await consumeLimit(svc.admin, `chat-dm-list:${userId}`, 120, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas atualizações da lista de conversas. Aguarde um minuto.");
+      }
+      const { data, error } = await svc.admin.rpc("vanta_chat_dm_list", { p_user_id: userId });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível carregar suas conversas agora.");
+      const payload = data as { conversations?: unknown; serverNowMs?: unknown };
+      return jsonResponse({
+        conversations: Array.isArray(payload.conversations) ? payload.conversations : [],
+        serverNowMs: typeof payload.serverNowMs === "number" ? payload.serverNowMs : Date.now(),
+      });
+    }
+    case "chat_open_dm": {
+      if (!await consumeLimit(svc.admin, `chat-open:${userId}`, 60, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas aberturas de conversa. Aguarde um minuto.");
+      }
+      const peerId = validChatUuid(body.peerId);
+      if (!peerId) return failure(400, "invalid_user", "Jogador inválido.");
+      const { data, error } = await svc.admin.rpc("vanta_chat_open_dm", { p_user_id: userId, p_peer_id: peerId });
+      if (error || !data || typeof data !== "object") return failure(503, "chat_unavailable", "Não foi possível abrir a conversa agora.");
+      const result = data as { ok?: boolean; reason?: string; conversation_id?: string };
+      if (result.ok !== true) {
+        const copy = chatErrorCopy(result.reason);
+        return failure(copy.status, copy.code, copy.message);
+      }
+      return jsonResponse({ ok: true, conversationId: result.conversation_id });
     }
     case "list_public":
       return jsonResponse({ games: await publicLobbies(svc.admin) });

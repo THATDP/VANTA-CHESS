@@ -145,6 +145,30 @@ export function openOnlineGame(gameId: string, navigate?: Navigate) {
   else window.location.assign(publicAssetPath(href));
 }
 
+/** Opens the DMs section focused on a specific friend from anywhere in the app. */
+export function openOnlineDm(peerId: string | null | undefined, navigate?: Navigate) {
+  if (typeof window === "undefined" || !peerId) return;
+  if (window.location.pathname.includes("/online")) {
+    window.dispatchEvent(new CustomEvent("vanta:open-dm", { detail: peerId }));
+    return;
+  }
+  const href = `/online/?dm=${encodeURIComponent(peerId)}`;
+  if (navigate) navigate(href);
+  else window.location.assign(publicAssetPath(href));
+}
+
+/** Opens the Online area scrolled to the global chat. */
+export function openOnlineGlobalChat(navigate?: Navigate) {
+  if (typeof window === "undefined") return;
+  if (window.location.pathname.includes("/online")) {
+    window.dispatchEvent(new CustomEvent("vanta:open-chat"));
+    return;
+  }
+  const href = "/online/?panel=chat";
+  if (navigate) navigate(href);
+  else window.location.assign(publicAssetPath(href));
+}
+
 export function openOnlineSocial(panel?: "friends" | "invites", navigate?: Navigate) {
   if (typeof window === "undefined") return;
   if (window.location.pathname.includes("/online")) {
