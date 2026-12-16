@@ -102,7 +102,6 @@ export function AnalysisView() {
   const [evals, setEvals] = useState<Record<number, PositionEval>>({});
   const [review, setReview] = useState<{ running: boolean; done: number; total: number } | null>(null);
   const [gameReview, setGameReview] = useState<GameReview | null>(null);
-  const [reviewView, setReviewView] = useState<"review" | "train">("review");
   const [retryIndex, setRetryIndex] = useState<number | null>(null);
   const reviewSignal = useRef({ cancelled: false });
 
@@ -137,7 +136,6 @@ export function AnalysisView() {
       setReview(null);
       setGameReview(null);
       setRetryIndex(null);
-      setReviewView("review");
       setFlip(false);
       setSource({ title: p.title, headers: p.headers, result: p.result, orientation: p.orientation ?? "w", savedId: p.savedId, startFen: p.startFen });
     },
@@ -266,7 +264,6 @@ export function AnalysisView() {
     setReview({ running: true, done: 0, total: main.length + 1 });
     setGameReview(null);
     setRetryIndex(null);
-    setReviewView("review");
     const collected: Record<number, PositionEval> = {};
     try {
       // The root of the tree is the position before the first mainline move.
@@ -686,7 +683,6 @@ export function AnalysisView() {
           onStartRetry={(prompt) => {
             const index = retryPrompts.findIndex((item) => item.ply === prompt.ply);
             setRetryIndex(Math.max(0, index));
-            setReviewView("train");
           }}
           onStartReview={() => void startReview()}
           reviewing={!!review?.running}
