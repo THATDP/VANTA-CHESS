@@ -50,6 +50,8 @@ interface Waiter {
 interface EngineSource {
   readonly url: string;
   readonly backend: "wasm" | "asm";
+  /** Arquivo que o bundle busca por conta própria dentro do Worker (WASM). */
+  readonly sidecar?: string;
 }
 
 /**
@@ -58,7 +60,7 @@ interface EngineSource {
  * ou o carregamento do WASM falha.
  */
 const SOURCES: readonly EngineSource[] = [
-  { url: publicAssetPath("/engine/stockfish.js"), backend: "wasm" },
+  { url: publicAssetPath("/engine/stockfish.js"), backend: "wasm", sidecar: publicAssetPath("/engine/stockfish.wasm") },
   { url: publicAssetPath("/engine/stockfish-asm.js"), backend: "asm" },
 ];
 
@@ -301,6 +303,8 @@ export class EngineClient {
     for (const source of this.candidates()) {
       if (generation !== this.bootGeneration) throw new Error(CANCELLED_MESSAGE);
       try {
+        await this.preflight(source);
+        if (generation !== this.bootGeneration) throw new Error(CANCELLED_MESSAGE);
         await this.startWorker(source, generation);
         if (generation !== this.bootGeneration) {
           this.killWorker();
@@ -319,6 +323,28 @@ export class EngineClient {
     if (generation !== this.bootGeneration) throw new Error(CANCELLED_MESSAGE);
     this.setSnapshot({ status: "error", error: lastError });
     throw new Error(lastError);
+  }
+
+  /**
+   * O bundle stockfish.js busca o WASM por conta própria dentro do Worker, e um
+   * 404 vira uma promise rejeitada lá dentro — o Chromium não entrega isso ao
+   * `worker.onerror` da página, então o fallback para asm.js só começaria
+   * depois do timeout de 30 s do `uciok`. Um HEAD barato no sidecar evita
+   * subir o worker WASM quando o arquivo comprovadamente não existe (404/410).
+   */
+  private async preflight(source: EngineSource): Promise<void> {
+    if (!source.sidecar) return;
+    if (typeof window === "undefined" || typeof fetch !== "function") return;
+    let response: Response;
+    try {
+      response = await fetch(source.sidecar, { method: "HEAD", cache: "no-store" });
+    } catch {
+      // Rede instável/offline: deixa o próprio worker decidir.
+      return;
+    }
+    if (response.status === 404 || response.status === 410) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText || "Not Found"}`);
+    }
   }
 
   private startWorker(source: EngineSource, generation: number): Promise<void> {

@@ -45,6 +45,43 @@ describe("Stockfish real em worker (bundle de public/engine)", () => {
     engine.terminate();
   }, 45_000);
 
+  it("com 404 confirmado no HEAD do WASM, pula o worker WASM e sobe direto no asm.js", async () => {
+    restore = installFakeBrowserWorker(false);
+    const scope = globalThis as { window?: unknown; fetch: typeof fetch };
+    const originalWindow = scope.window;
+    const originalFetch = scope.fetch;
+    const headCalls: string[] = [];
+    scope.window = { addEventListener: () => undefined } as unknown;
+    scope.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      headCalls.push(`${init?.method ?? "GET"} ${String(input)}`);
+      if (String(input).endsWith("/engine/stockfish.wasm")) {
+        return new Response("missing", { status: 404, statusText: "Not Found" });
+      }
+      return new Response("unexpected", { status: 200 });
+    }) as typeof fetch;
+    try {
+      const engine = new EngineClient();
+      const startedAt = Date.now();
+      await engine.warmUp();
+      expect(Date.now() - startedAt).toBeLessThan(12_000);
+      expect(engine.getSnapshot()).toMatchObject({
+        status: "ready",
+        backend: "asm",
+        error: null,
+        name: "Stockfish 19 Lite ASM.JS",
+      });
+      expect(headCalls).toEqual(["HEAD /engine/stockfish.wasm"]);
+      expect(FakeBrowserWorker.created).toEqual(["stockfish-asm.js"]);
+      const result = await engine.search({ fen: START_FEN, depth: 4 }).promise;
+      expect(result.bestMove).toMatch(/^[a-h][1-8][a-h][1-8][qrbn]?$/);
+      engine.terminate();
+    } finally {
+      scope.fetch = originalFetch;
+      if (originalWindow === undefined) delete scope.window;
+      else scope.window = originalWindow;
+    }
+  }, 45_000);
+
   it("com o WASM presente, inicia no backend WASM e não toca no asm.js", async () => {
     restore = installFakeBrowserWorker(false);
     const engine = new EngineClient();

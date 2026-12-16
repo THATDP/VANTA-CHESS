@@ -38,6 +38,7 @@
     "eslint-config-next": "16.4.6",
     "jsdom": "^26.1.0",
     "postcss": "8.5.23",
+    "puppeteer-core": "^24.14.0",
     "sharp": "0.35.6",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3",
