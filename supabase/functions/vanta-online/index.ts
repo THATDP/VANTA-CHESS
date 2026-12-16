@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.120.0";
 import { Chess, type Square as ChessSquare } from "npm:chess.js@1.4.0";
+import { smokeCleanupDecision, type SmokeCleanupGame, type SmokeCleanupProfile } from "./cleanup.ts";
 
 const ENV = typeof Deno !== "undefined" ? Deno.env : { get: (_name: string) => undefined };
 const CORS_HEADERS = {
@@ -293,6 +294,55 @@ async function createGuest(request: Request, body: Record<string, unknown>, svc:
     return failure(503, "session_unavailable", "A sessão não pôde ser iniciada. Tente novamente.");
   }
   return jsonResponse({ session, identity: "guest" });
+}
+
+async function cleanupSmokeGuest(
+  svc: Services,
+  userId: string,
+  profile: { is_guest: boolean; display_name: string },
+  userAppMetadata: Record<string, unknown>,
+): Promise<Response> {
+  const { data: games, error: gamesError } = await svc.admin
+    .from("games")
+    .select("id,is_public,created_by,white_player_id,black_player_id")
+    .or(`created_by.eq.${userId},white_player_id.eq.${userId},black_player_id.eq.${userId}`);
+  if (gamesError || !games) return failure(503, "cleanup_unavailable", "Não foi possível conferir os dados descartáveis.");
+
+  const typedGames = games as SmokeCleanupGame[];
+  const participantIds = [...new Set(typedGames.flatMap((game) =>
+    [game.white_player_id, game.black_player_id].filter((id): id is string => !!id)))];
+  let participants: SmokeCleanupProfile[] = [];
+  if (participantIds.length) {
+    const { data, error } = await svc.admin
+      .from("profiles")
+      .select("id,is_guest,display_name")
+      .in("id", participantIds);
+    if (error || !data) return failure(503, "cleanup_unavailable", "Não foi possível conferir os jogadores descartáveis.");
+    participants = data as SmokeCleanupProfile[];
+  }
+
+  const decision = smokeCleanupDecision({ userId, profile, userAppMetadata, games: typedGames, participants });
+  if (!decision.allowed) {
+    return decision.reason === "identity"
+      ? failure(403, "cleanup_not_allowed", "Esta sessão não é uma identidade descartável do teste.")
+      : failure(409, "cleanup_refused", "A sessão possui dados que não correspondem a esta execução descartável.");
+  }
+  const { gameIds } = decision;
+  if (gameIds.length) {
+    const { data: deletedGames, error: deleteGamesError } = await svc.admin
+      .from("games")
+      .delete()
+      .in("id", gameIds)
+      .eq("created_by", userId)
+      .select("id");
+    if (deleteGamesError || deletedGames?.length !== gameIds.length) {
+      return failure(503, "cleanup_unavailable", "Não foi possível remover as partidas descartáveis.");
+    }
+  }
+
+  const { error: deleteUserError } = await svc.admin.auth.admin.deleteUser(userId);
+  if (deleteUserError) return failure(503, "cleanup_unavailable", "Não foi possível remover a identidade descartável.");
+  return jsonResponse({ cleanup: { identityDeleted: true, gamesDeleted: gameIds.length } });
 }
 
 async function registerAccount(request: Request, body: Record<string, unknown>, svc: Services): Promise<Response> {
@@ -806,6 +856,8 @@ async function route(request: Request): Promise<Response> {
   if (!profile) return failure(403, "profile_missing", "A identidade online não possui um perfil válido.");
 
   switch (action) {
+    case "cleanup_smoke_guest":
+      return cleanupSmokeGuest(svc, userId, profile, user.app_metadata);
     case "convert_guest":
       return convertGuest(request, body, svc, userId);
     case "profile":

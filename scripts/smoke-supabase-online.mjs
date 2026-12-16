@@ -24,6 +24,7 @@ const realtimePlies = new Map([["white", new Set()], ["black", new Set()]]);
 let realtimeStatuses = [];
 let realtimeDelivered = false;
 let failure = null;
+let cleanupStatus = "not needed; no guest session was created";
 
 async function requestAction(session, action, values = {}) {
   const headers = { apikey: publishableKey, origin, "content-type": "application/json" };
@@ -56,7 +57,7 @@ async function createGuest(displayName) {
   assert.equal(result.identity, "guest");
   assert(result.session?.access_token && result.session?.refresh_token, "Guest creation returned no Auth session.");
   const id = subjectFromToken(result.session.access_token);
-  users.push({ id, displayName });
+  users.push({ id, displayName, session: result.session });
   console.log(`PASS disposable guest provisioned: ${displayName} (${id}).`);
   return { session: result.session, id };
 }
@@ -196,10 +197,37 @@ try {
 } finally {
   await Promise.all(clients.map(async (client) => {
     await client.removeAllChannels().catch(() => undefined);
+  }));
+
+  const cleanupFailures = [];
+  const cleanupOrder = [...users].sort((left, right) =>
+    Number(right.displayName === displayNames[0]) - Number(left.displayName === displayNames[0]));
+  for (const user of cleanupOrder) {
+    try {
+      const result = await requestAction(user.session, "cleanup_smoke_guest");
+      assert.equal(result.cleanup?.identityDeleted, true, "Server did not confirm guest deletion.");
+      console.log(`PASS server-side cleanup: ${user.displayName}; ${result.cleanup.gamesDeleted} game(s) deleted.`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      cleanupFailures.push(`${user.displayName}: ${message}`);
+      console.error(`FAIL server-side cleanup for ${user.displayName}: ${message}`);
+    }
+  }
+  cleanupStatus = cleanupFailures.length
+    ? `failed for ${cleanupFailures.length} guest(s)`
+    : cleanupOrder.length ? `passed for ${cleanupOrder.length} guest(s)` : "not needed; no guest session was created";
+  if (cleanupFailures.length) {
+    const cleanupMessage = `Server-side cleanup failed: ${cleanupFailures.join("; ")}`;
+    failure = failure ? new Error(`${failure.message}; ${cleanupMessage}`) : new Error(cleanupMessage);
+  }
+
+  await Promise.all(clients.map(async (client) => {
     await client.auth.signOut({ scope: "local" }).catch(() => undefined);
   }));
+  const safeUsers = users.map(({ id, displayName }) => ({ id, displayName }));
   console.log(`LIVE_SMOKE_CLEANUP_MARKER=${marker}`);
-  console.log(`LIVE_SMOKE_CREATED_USERS=${JSON.stringify(users)}`);
+  console.log(`LIVE_SMOKE_REMOTE_CLEANUP=${cleanupStatus}`);
+  console.log(`LIVE_SMOKE_CREATED_USERS=${JSON.stringify(safeUsers)}`);
   console.log(`LIVE_SMOKE_CREATED_GAME_IDS=${JSON.stringify(gameIds)}`);
 }
 
@@ -213,8 +241,9 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     `- Marker: \`${marker}\``,
     `- Auth/game status: ${failure ? "failed" : "passed"}`,
     `- Realtime: ${finalStatus}`,
-    `- Disposable users to clean up: \`${JSON.stringify(users)}\``,
-    `- Test games to clean up: \`${JSON.stringify(gameIds)}\``,
+    `- Server-side cleanup: ${cleanupStatus}`,
+    `- Disposable users created: \`${JSON.stringify(users.map(({ id, displayName }) => ({ id, displayName })))}\``,
+    `- Test games: \`${JSON.stringify(gameIds)}\``,
     "",
   ].join("\n");
   await appendFile(process.env.GITHUB_STEP_SUMMARY, summary).catch(() => undefined);
