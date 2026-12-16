@@ -5,6 +5,8 @@ const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const WHITE = "10000000-0000-4000-8000-000000000001";
 const BLACK = "20000000-0000-4000-8000-000000000002";
 const BYSTANDER = "30000000-0000-4000-8000-000000000003";
+const GOTRUE_GUEST = "40000000-0000-4000-8000-000000000004";
+const GOTRUE_APP_META = { provider: "email", providers: ["email"] };
 
 let db: PGlite;
 
@@ -50,6 +52,10 @@ beforeAll(async () => {
   const hardeningUrl = new URL("../supabase/migrations/20261216004227_restrict_trigger_function_execute.sql", import.meta.url);
   const hardeningMigration = await (await import("node:fs/promises")).readFile(hardeningUrl, "utf8");
   await db.exec(hardeningMigration);
+
+  const provisioningUrl = new URL("../supabase/migrations/20261216120000_auth_provisioning.sql", import.meta.url);
+  const provisioningMigration = await (await import("node:fs/promises")).readFile(provisioningUrl, "utf8");
+  await db.exec(provisioningMigration);
 
   await insertGuest(WHITE, "White Player");
   await insertGuest(BLACK, "Black Player");
@@ -127,6 +133,136 @@ describe("Supabase online migration", () => {
     });
 
     await expect(insertGuest("60000000-0000-4000-8000-000000000006", "White Player")).rejects.toThrow();
+  });
+
+  it("accepts GoTrue adminUserCreate ordering, which sets vanta_identity after the INSERT", async () => {
+    const email = `g${GOTRUE_GUEST.replaceAll("-", "")}@guests.vantachess.invalid`;
+    // GoTrue's adminUserCreate creates the auth.users row with provider app
+    // metadata and only then merges app_metadata (vanta_identity) via UPDATE.
+    await db.query(
+      `INSERT INTO auth.users(id,email,raw_app_meta_data,raw_user_meta_data)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb)`,
+      [GOTRUE_GUEST, email, JSON.stringify(GOTRUE_APP_META), JSON.stringify({ display_name: "GoTrue Guest" })],
+    );
+    const pending = await db.query("SELECT id FROM public.profiles WHERE id=$1", [GOTRUE_GUEST]);
+    expect(pending.rows).toHaveLength(0);
+
+    await db.query(
+      "UPDATE auth.users SET raw_app_meta_data=$2::jsonb WHERE id=$1",
+      [GOTRUE_GUEST, JSON.stringify({ ...GOTRUE_APP_META, vanta_identity: "guest" })],
+    );
+    // Confirm() adds email_verified to user metadata in the same transaction.
+    await db.query(
+      "UPDATE auth.users SET raw_user_meta_data=$2::jsonb WHERE id=$1",
+      [GOTRUE_GUEST, JSON.stringify({ display_name: "GoTrue Guest", email_verified: true })],
+    );
+
+    const profile = (await db.query(
+      "SELECT is_guest,username,username_normalized,display_name,display_name_key FROM public.profiles WHERE id=$1",
+      [GOTRUE_GUEST],
+    )).rows[0];
+    expect(profile).toEqual({
+      is_guest: true,
+      username: null,
+      username_normalized: null,
+      display_name: "GoTrue Guest",
+      display_name_key: "gotrue guest",
+    });
+    expect((await db.query("SELECT kind FROM public.profile_names WHERE user_id=$1", [GOTRUE_GUEST])).rows)
+      .toEqual([{ kind: "display_name" }]);
+    expect((await db.query("SELECT user_id FROM public.profile_preferences WHERE user_id=$1", [GOTRUE_GUEST])).rows)
+      .toHaveLength(1);
+
+    // Convert through the same UPDATE order GoTrue's adminUserUpdate uses:
+    // email first, then app_metadata, then user_metadata.
+    await db.query(
+      "UPDATE auth.users SET email=$2 WHERE id=$1",
+      [GOTRUE_GUEST, "gotrue_named@players.vantachess.invalid"],
+    );
+    await db.query(
+      "UPDATE auth.users SET raw_app_meta_data=$2::jsonb WHERE id=$1",
+      [GOTRUE_GUEST, JSON.stringify({ ...GOTRUE_APP_META, vanta_identity: "registered" })],
+    );
+    const intermediate = (await db.query<{ is_guest: boolean; username_normalized: string; display_name: string }>(
+      "SELECT is_guest,username_normalized,display_name FROM public.profiles WHERE id=$1",
+      [GOTRUE_GUEST],
+    )).rows[0];
+    expect(intermediate.is_guest).toBe(false);
+    expect(intermediate.username_normalized).toBe("gotrue_named");
+
+    await db.query(
+      "UPDATE auth.users SET raw_user_meta_data=$2::jsonb WHERE id=$1",
+      [GOTRUE_GUEST, JSON.stringify({ display_name: "GoTrue Named", username: "GoTrue_Named", email_verified: true })],
+    );
+    const converted = (await db.query(
+      "SELECT is_guest,username,username_normalized,display_name,display_name_key FROM public.profiles WHERE id=$1",
+      [GOTRUE_GUEST],
+    )).rows[0];
+    expect(converted).toEqual({
+      is_guest: false,
+      username: "GoTrue_Named",
+      username_normalized: "gotrue_named",
+      display_name: "GoTrue Named",
+      display_name_key: "gotrue named",
+    });
+    expect((await db.query(
+      "SELECT kind FROM public.profile_names WHERE user_id=$1 ORDER BY kind",
+      [GOTRUE_GUEST],
+    )).rows).toEqual([{ kind: "display_name" }, { kind: "username" }]);
+    expect((await db.query(
+      "SELECT normalized_name FROM public.profile_names WHERE user_id=$1 AND normalized_name='gotrue guest'",
+      [GOTRUE_GUEST],
+    )).rows).toHaveLength(0);
+  });
+
+  it("still rejects unknown identities and foreign emails", async () => {
+    await expect(db.query(
+      `INSERT INTO auth.users(id,email,raw_app_meta_data,raw_user_meta_data)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb)`,
+      [
+        "50000000-0000-4000-8000-000000000005",
+        "someone@example.com",
+        JSON.stringify(GOTRUE_APP_META),
+        JSON.stringify({ display_name: "Intruder" }),
+      ],
+    )).rejects.toThrow();
+
+    await expect(db.query(
+      `INSERT INTO auth.users(id,email,raw_app_meta_data,raw_user_meta_data)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb)`,
+      [
+        "60000000-0000-4000-8000-000000000006",
+        "g600000000000000000000000000000066@guests.vantachess.invalid",
+        JSON.stringify({ ...GOTRUE_APP_META, vanta_identity: "admin" }),
+        JSON.stringify({ display_name: "Admin" }),
+      ],
+    )).rejects.toThrow(/unsupported VANTA identity type/);
+
+    await expect(db.query(
+      `INSERT INTO auth.users(id,email,raw_app_meta_data,raw_user_meta_data)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb)`,
+      [
+        "70000000-0000-4000-8000-000000000007",
+        "wrong@example.com",
+        JSON.stringify({ ...GOTRUE_APP_META, vanta_identity: "guest" }),
+        JSON.stringify({ display_name: "Wrong Mail" }),
+      ],
+    )).rejects.toThrow(/invalid guest identity/);
+
+    await expect(db.query(
+      `INSERT INTO auth.users(id,email,raw_app_meta_data,raw_user_meta_data)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb)`,
+      [
+        "80000000-0000-4000-8000-000000000008",
+        "g800000000000000000000000000000088@guests.vantachess.invalid",
+        JSON.stringify(GOTRUE_APP_META),
+        JSON.stringify({ display_name: "Pending" }),
+      ],
+    )).resolves.toBeDefined();
+    await expect(db.query(
+      "UPDATE auth.users SET raw_app_meta_data=$2::jsonb WHERE id=$1",
+      ["80000000-0000-4000-8000-000000000008", JSON.stringify({ ...GOTRUE_APP_META, vanta_identity: "guest" })],
+    )).resolves.toBeDefined();
   });
 
   it("matches a requested color into the correct public seat and hides games from nonparticipants", async () => {
