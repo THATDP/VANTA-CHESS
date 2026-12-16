@@ -228,7 +228,6 @@ try {
   const clientA = await makeClient(A.session, A.id, "A");
   const clientB = await makeClient(B.session, B.id, "B");
   const clientC = await makeClient(C.session, C.id, "C");
-  const anonClient = await makeClient(null, null, "anon");
   const realtimeA = await startRealtime(clientA, "A", A.id, sinks.A);
   const realtimeB = await startRealtime(clientB, "B", B.id, sinks.B);
   assert.deepEqual(
@@ -649,7 +648,9 @@ try {
   assert.equal((await ok(A.session, "get_game", { gameId: game.id })).game.ply, 2);
 
   // A fresh client (like a page reload) restores the same account, game list, read state and history.
-  const freshSignIn = await anonClient.auth.signInWithPassword({ email: B.email, password: PASSWORD });
+  // It is a separate client so the long-lived anonymous client below never holds a session.
+  const freshClient = await makeClient(null, null, "fresh");
+  const freshSignIn = await freshClient.auth.signInWithPassword({ email: B.email, password: PASSWORD });
   assert.equal(freshSignIn.error, null, `Fresh sign-in failed: ${freshSignIn.error?.message}`);
   const freshSession = freshSignIn.data.session;
   assert.equal(subjectFromToken(freshSession.access_token), B.id);
@@ -857,6 +858,10 @@ try {
   console.log("PASS live invite expiry: natural 10-minute TTL, server sweep cancels the game and notifies both sides once");
 
   /* ── Phase 8: RLS, authorization and invalid-request integrity ── */
+  // Truly session-less client: `anonClient` above must never carry a user session.
+  const anonReader = await makeClient(null, null, "anon-reader");
+  const { data: anonSessionData } = await anonReader.auth.getSession();
+  assert.equal(anonSessionData.session, null, "The anonymous client must not hold a session.");
   await ok(C.session, "ping_presence", { away: true });
   await ok(B.session, "ping_presence", { away: false });
   lastPresencePingB = Date.now();
@@ -945,12 +950,12 @@ try {
     clientA.from("user_presence").upsert({ user_id: A.id, last_seen_at: new Date().toISOString(), away: true }),
     clientA.from("profiles").update({ wins: 9999 }).eq("id", A.id),
     clientA.from("auth_rate_limits").select("bucket_key"),
-    anonClient.from("notifications").select("id").limit(1),
-    anonClient.from("games").select("id").limit(1),
+    anonReader.from("notifications").select("id").limit(1),
+    anonReader.from("games").select("id").limit(1),
     clientA.rpc("vanta_social_state", { p_user_id: A.id }),
     clientA.rpc("vanta_friend_request_send", { p_user_id: A.id, p_target_id: B.id }),
     clientA.rpc("vanta_notifications_mark_read", { p_user_id: A.id, p_all: true }),
-    anonClient.rpc("vanta_social_state", { p_user_id: A.id }),
+    anonReader.rpc("vanta_social_state", { p_user_id: A.id }),
   ];
   const writeResults = await Promise.all(writes);
   for (const [index, result] of writeResults.entries()) {
