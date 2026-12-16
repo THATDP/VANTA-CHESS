@@ -80,6 +80,18 @@ describe("disposable online-smoke cleanup guard", () => {
       .toEqual({ allowed: false, reason: "game" });
     expect(decide({ participants: [profiles[0], { ...profiles[1], display_name: `${MARKER}A` }] }))
       .toEqual({ allowed: false, reason: "game" });
+    expect(decide({ participants: [profiles[0]] }))
+      .toEqual({ allowed: false, reason: "game" });
+  });
+
+  it("fails closed if any associated game is ineligible", () => {
+    expect(decide({ games: [game, { ...game, id: "40000000-0000-4000-8000-000000000004", is_public: true }] }))
+      .toEqual({ allowed: false, reason: "game" });
+  });
+
+  it("allows removing a tagged guest that has no games", () => {
+    expect(decide({ games: [], participants: [] }))
+      .toEqual({ allowed: true, gameIds: [] });
   });
 
   it("does not delete a game when the caller is only an invitee", () => {

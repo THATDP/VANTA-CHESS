@@ -327,22 +327,27 @@ async function cleanupSmokeGuest(
       ? failure(403, "cleanup_not_allowed", "Esta sessão não é uma identidade descartável do teste.")
       : failure(409, "cleanup_refused", "A sessão possui dados que não correspondem a esta execução descartável.");
   }
-  const { gameIds } = decision;
-  if (gameIds.length) {
-    const { data: deletedGames, error: deleteGamesError } = await svc.admin
-      .from("games")
+  for (const game of typedGames) {
+    let deletion = svc.admin.from("games")
       .delete()
-      .in("id", gameIds)
+      .eq("id", game.id)
       .eq("created_by", userId)
-      .select("id");
-    if (deleteGamesError || deletedGames?.length !== gameIds.length) {
+      .eq("is_public", false);
+    deletion = game.white_player_id === null
+      ? deletion.is("white_player_id", null)
+      : deletion.eq("white_player_id", game.white_player_id);
+    deletion = game.black_player_id === null
+      ? deletion.is("black_player_id", null)
+      : deletion.eq("black_player_id", game.black_player_id);
+    const { data: deletedGame, error: deleteGameError } = await deletion.select("id");
+    if (deleteGameError || deletedGame?.length !== 1) {
       return failure(503, "cleanup_unavailable", "Não foi possível remover as partidas descartáveis.");
     }
   }
 
   const { error: deleteUserError } = await svc.admin.auth.admin.deleteUser(userId);
   if (deleteUserError) return failure(503, "cleanup_unavailable", "Não foi possível remover a identidade descartável.");
-  return jsonResponse({ cleanup: { identityDeleted: true, gamesDeleted: gameIds.length } });
+  return jsonResponse({ cleanup: { identityDeleted: true, gamesDeleted: typedGames.length } });
 }
 
 async function registerAccount(request: Request, body: Record<string, unknown>, svc: Services): Promise<Response> {
