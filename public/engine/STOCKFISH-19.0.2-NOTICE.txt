@@ -1,0 +1,28 @@
+VANTA CHESS — Stockfish WebAssembly engine
+
+This project redistributes the Stockfish.js 19.0.2 lite, single-threaded browser
+engine and its matching WebAssembly sidecar, plus the Stockfish.js 19.0.2 ASM.js
+fallback. Stockfish.js is maintained by Nathan Rugg; the 19.0.2 browser build
+credits Chess.com, LLC (2026), the Stockfish developers, and the embedded lite
+network by Chris Bao (sscg13). The npm package identifies the engine code as
+GPL-3.0 and the non-engine wrapper code as MIT; the shipped engine artifacts
+carry the GPL-3.0 notice in their headers and are distributed with that license.
+
+Package: stockfish@19.0.2 (npm)
+Package source: https://github.com/nmrugg/stockfish.js/tree/v19.0.2
+Source revision: 6ab3d63f7fe06d609b113f1caff2eac039542843
+Package/license: public/engine/COPYING.txt
+Corresponding source snapshot: public/engine/stockfish.js-v19.0.2-source.tar.gz
+
+The following browser artifacts were compared byte-for-byte with the selected
+files from the installed stockfish@19.0.2 package:
+  stockfish.js       ← stockfish-19-lite-single.js
+  stockfish.wasm     ← stockfish-19-lite-single.wasm
+  stockfish-asm.js   ← stockfish-19-asm.js
+
+SHA-256:
+  stockfish.js       2ecba87750dc4dbd47085c1975610980f0cedba87ebab2e47a91f43ba5c3404c
+  stockfish.wasm     ee4f115bdb2d32cadf96cada104a05b5ec257d7ad6f57582190b49bc71f096de
+  stockfish-asm.js   a8ba9b24a00ec18e4b344cb9764da426869b000d995a51a7b6ae15a12b3badb5
+  source archive     ceadcd63c08d88c49ad82b45f4300373abd0735d12ea322d8c389eeadc7a926a
+  GPL license        8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903

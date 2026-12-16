@@ -71,7 +71,7 @@ export function OnlineGameView({
   const [busy, setBusy] = useState(false);
   const [pendingMove, setPendingMove] = useState<MoveInput | null>(null);
   const [flip, setFlip] = useState(false);
-  const [connection, setConnection] = useState<"connecting" | "live" | "polling" | "offline">("connecting");
+  const [connection, setConnection] = useState<"connecting" | "subscribed" | "live" | "polling" | "offline">("connecting");
   const [error, setError] = useState<string | null>(null);
 
   const setViewPly = useCallback((ply: number) => {
@@ -99,7 +99,7 @@ export function OnlineGameView({
     try {
       const next = await loadOnlineGame(gameId);
       applyServerGame(next, startedAt, Date.now());
-      setConnection((current) => current === "live" ? "live" : "polling");
+      setConnection((current) => current === "live" || current === "subscribed" ? current : "polling");
     } catch (cause) {
       setLoading(false);
       const actionError = cause as OnlineActionError;
@@ -114,7 +114,7 @@ export function OnlineGameView({
     try {
       const response = await onlineAction<{ game: OnlineGame }>("heartbeat", { gameId });
       applyServerGame(response.game, startedAt, Date.now());
-      if (typeof navigator === "undefined" || navigator.onLine) setConnection((current) => current === "live" ? "live" : "polling");
+      if (typeof navigator === "undefined" || navigator.onLine) setConnection((current) => current === "live" || current === "subscribed" ? current : "polling");
     } catch (cause) {
       if (typeof navigator !== "undefined" && !navigator.onLine) setConnection("offline");
       const actionError = cause as OnlineActionError;
@@ -136,15 +136,21 @@ export function OnlineGameView({
       void refresh(true);
     };
     window.addEventListener("online", onOnline);
+    const onRealtimeEvent = () => {
+      if (!mounted) return;
+      setConnection("live");
+      void refresh(true);
+    };
     const channel = supabase
       .channel(`vanta-game-${gameId}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "games", filter: `id=eq.${gameId}` }, () => void refresh(true))
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "game_moves", filter: `game_id=eq.${gameId}` }, () => void refresh(true))
-      .on("postgres_changes", { event: "*", schema: "public", table: "game_presence", filter: `game_id=eq.${gameId}` }, () => void refresh(true))
+      .on("postgres_changes", { event: "*", schema: "public", table: "games", filter: `id=eq.${gameId}` }, onRealtimeEvent)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "game_moves", filter: `game_id=eq.${gameId}` }, onRealtimeEvent)
+      .on("postgres_changes", { event: "*", schema: "public", table: "game_presence", filter: `game_id=eq.${gameId}` }, onRealtimeEvent)
       .subscribe((status) => {
         if (!mounted) return;
         if (status === "SUBSCRIBED") {
-          setConnection("live");
+          // Joining the channel is not proof that a Postgres change was delivered.
+          setConnection((current) => current === "live" ? "live" : "subscribed");
           void refresh(true);
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
           setConnection("polling");
@@ -371,7 +377,7 @@ export function OnlineGameView({
       <div className="page online-page">
         <div className="mb-5 flex items-center justify-between gap-4">
           <div><p className="eyebrow">{linkState}</p><h1 className="display mt-1 text-3xl">{game.status === "waiting" ? "Aguardando adversário" : "Sala encerrada"}</h1></div>
-          <span className="chip">{connection === "live" ? "Sincronizado" : connection === "offline" ? "Reconectando" : "Atualizando"}</span>
+          <span className="chip">{connection === "live" ? "Evento recebido" : connection === "subscribed" ? "Inscrito · evento pendente" : connection === "offline" ? "Reconectando" : "Atualizando"}</span>
         </div>
         <section className="max-w-2xl rounded-2xl border border-line bg-raised p-5 sm:p-7">
           {game.status === "cancelled" ? (
@@ -430,7 +436,7 @@ export function OnlineGameView({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-y border-line py-2 text-xs text-faint">
-        <span className="flex items-center gap-1.5"><span className={`h-1.5 w-1.5 rounded-full ${connection === "live" ? "bg-ok" : connection === "offline" ? "bg-danger" : "bg-accent"}`} />{connection === "live" ? "Tempo real" : connection === "offline" ? "Sem conexão · tentando reconectar" : "Sincronizando"}</span>
+        <span className="flex items-center gap-1.5"><span className={`h-1.5 w-1.5 rounded-full ${connection === "live" ? "bg-ok" : connection === "offline" ? "bg-danger" : "bg-accent"}`} />{connection === "live" ? "Evento em tempo real recebido" : connection === "subscribed" ? "Inscrito · aguardando evento" : connection === "offline" ? "Sem conexão · tentando reconectar" : connection === "polling" ? "Sincronizando por consulta" : "Conectando"}</span>
         <span>{game.status === "active" ? opponentOnline ? "Adversário online" : "Adversário desconectado" : "Partida concluída"}</span>
       </div>
 

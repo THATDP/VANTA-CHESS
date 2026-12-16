@@ -23,6 +23,7 @@ import {
   importSettingsJson,
 } from "@/storage/backup";
 import { downloadText, pickFile } from "@/utils/files";
+import { publicAssetPath } from "@/utils/publicPath";
 import { AppearanceOptions, BoardBehaviorOptions, BoardColorOptions } from "../customize/pickers";
 
 type Cat = "appearance" | "board" | "gameplay" | "audio" | "engine" | "interface" | "shortcuts" | "data" | "about";
@@ -187,7 +188,15 @@ function EngineSettings() {
           {snap.backend === "asm" && " · modo asm.js (lento)"}
         </span>
         <div className="flex gap-2">
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => void engine.warmUp().catch(() => undefined)} disabled={snap.status === "loading"}>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => {
+              engine.reset();
+              void engine.warmUp().catch(() => undefined);
+            }}
+            disabled={snap.status === "loading"}
+          >
             Testar motor
           </button>
           <button type="button" className="btn btn-outline btn-sm" onClick={() => engine.terminate()} disabled={snap.status === "idle"}>
@@ -412,7 +421,7 @@ function AboutSection() {
       <h3 className="eyebrow mb-2">Motor</h3>
       <p className="mb-5 text-sm text-dim">
         <a className="underline" href="https://stockfishchess.org" target="_blank" rel="noreferrer">Stockfish</a> 19 compilado para WebAssembly por Nathan Rugg (
-        <a className="underline" href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noreferrer">stockfish.js</a>), licença GPL-3.0. Código-fonte e licença em <code className="num">/engine/COPYING.txt</code>.
+        <a className="underline" href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noreferrer">stockfish.js</a>), licença GPL-3.0. <a className="underline" href={publicAssetPath("/engine/COPYING.txt")} target="_blank" rel="noreferrer">Licença</a> e <a className="underline" href={publicAssetPath("/engine/stockfish.js-v19.0.2-source.tar.gz")} download>código-fonte correspondente (v19.0.2)</a>.
       </p>
       <h3 className="eyebrow mb-2">Regras</h3>
       <p className="mb-5 text-sm text-dim">

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  handleRequest,
   isValidDisplayName,
   isValidUsername,
   normalizeUsername,
@@ -10,6 +11,38 @@ import {
 } from "../supabase/functions/vanta-online/index";
 
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+describe("Edge Function HTTP contract", () => {
+  it("answers browser CORS preflight without needing a session", async () => {
+    const response = await handleRequest(new Request("https://functions.test/vanta-online", {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://thatdp.github.io",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization, apikey, content-type",
+      },
+    }));
+    expect(response.status).toBe(204);
+    expect(response.headers.get("access-control-allow-origin")).toBe("*");
+    expect(response.headers.get("access-control-allow-methods")).toContain("POST");
+    expect(response.headers.get("access-control-allow-headers")).toContain("authorization");
+  });
+
+  it("returns explicit method and malformed-body errors with CORS headers", async () => {
+    const get = await handleRequest(new Request("https://functions.test/vanta-online", { method: "GET" }));
+    expect(get.status).toBe(405);
+    expect((await get.json()).code).toBe("method_not_allowed");
+    expect(get.headers.get("access-control-allow-origin")).toBe("*");
+
+    const malformed = await handleRequest(new Request("https://functions.test/vanta-online", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{",
+    }));
+    expect(malformed.status).toBe(400);
+    expect((await malformed.json()).code).toBe("invalid_body");
+  });
+});
 
 describe("online identity validation", () => {
   it("normalizes and validates usernames without accepting unsafe characters", () => {

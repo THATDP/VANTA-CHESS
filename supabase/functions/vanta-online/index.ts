@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.120.0";
 import { Chess, type Square as ChessSquare } from "npm:chess.js@1.4.0";
+import { smokeCleanupDecision, type SmokeCleanupGame, type SmokeCleanupProfile } from "./cleanup.ts";
 
 const ENV = typeof Deno !== "undefined" ? Deno.env : { get: (_name: string) => undefined };
 const CORS_HEADERS = {
@@ -284,7 +285,7 @@ async function createGuest(request: Request, body: Record<string, unknown>, svc:
   });
   if (error || !data.user) {
     if (error && isNameConflict(error.message)) return failure(409, "name_taken", "Esse nome de exibição já está em uso.");
-    console.error("[vanta-online] guest provisioning failed", error?.status ?? "unknown");
+    console.error("[vanta-online] guest provisioning failed", error?.status ?? "unknown", error?.message ?? error?.code ?? "no details");
     return failure(503, "guest_unavailable", "Não foi possível iniciar a sessão convidada agora.");
   }
   const session = await signInSession(svc.publicClient, email, password);
@@ -293,6 +294,60 @@ async function createGuest(request: Request, body: Record<string, unknown>, svc:
     return failure(503, "session_unavailable", "A sessão não pôde ser iniciada. Tente novamente.");
   }
   return jsonResponse({ session, identity: "guest" });
+}
+
+async function cleanupSmokeGuest(
+  svc: Services,
+  userId: string,
+  profile: { is_guest: boolean; display_name: string },
+  userAppMetadata: Record<string, unknown>,
+): Promise<Response> {
+  const { data: games, error: gamesError } = await svc.admin
+    .from("games")
+    .select("id,is_public,created_by,white_player_id,black_player_id")
+    .or(`created_by.eq.${userId},white_player_id.eq.${userId},black_player_id.eq.${userId}`);
+  if (gamesError || !games) return failure(503, "cleanup_unavailable", "Não foi possível conferir os dados descartáveis.");
+
+  const typedGames = games as SmokeCleanupGame[];
+  const participantIds = [...new Set(typedGames.flatMap((game) =>
+    [game.white_player_id, game.black_player_id].filter((id): id is string => !!id)))];
+  let participants: SmokeCleanupProfile[] = [];
+  if (participantIds.length) {
+    const { data, error } = await svc.admin
+      .from("profiles")
+      .select("id,is_guest,display_name")
+      .in("id", participantIds);
+    if (error || !data) return failure(503, "cleanup_unavailable", "Não foi possível conferir os jogadores descartáveis.");
+    participants = data as SmokeCleanupProfile[];
+  }
+
+  const decision = smokeCleanupDecision({ userId, profile, userAppMetadata, games: typedGames, participants });
+  if (!decision.allowed) {
+    return decision.reason === "identity"
+      ? failure(403, "cleanup_not_allowed", "Esta sessão não é uma identidade descartável do teste.")
+      : failure(409, "cleanup_refused", "A sessão possui dados que não correspondem a esta execução descartável.");
+  }
+  for (const game of typedGames) {
+    let deletion = svc.admin.from("games")
+      .delete()
+      .eq("id", game.id)
+      .eq("created_by", userId)
+      .eq("is_public", false);
+    deletion = game.white_player_id === null
+      ? deletion.is("white_player_id", null)
+      : deletion.eq("white_player_id", game.white_player_id);
+    deletion = game.black_player_id === null
+      ? deletion.is("black_player_id", null)
+      : deletion.eq("black_player_id", game.black_player_id);
+    const { data: deletedGame, error: deleteGameError } = await deletion.select("id");
+    if (deleteGameError || deletedGame?.length !== 1) {
+      return failure(503, "cleanup_unavailable", "Não foi possível remover as partidas descartáveis.");
+    }
+  }
+
+  const { error: deleteUserError } = await svc.admin.auth.admin.deleteUser(userId);
+  if (deleteUserError) return failure(503, "cleanup_unavailable", "Não foi possível remover a identidade descartável.");
+  return jsonResponse({ cleanup: { identityDeleted: true, gamesDeleted: typedGames.length } });
 }
 
 async function registerAccount(request: Request, body: Record<string, unknown>, svc: Services): Promise<Response> {
@@ -322,7 +377,7 @@ async function registerAccount(request: Request, body: Record<string, unknown>, 
   });
   if (error || !data.user) {
     if (error && isNameConflict(error.message)) return failure(409, "identity_taken", "Nome de usuário ou de exibição indisponível.");
-    console.error("[vanta-online] account provisioning failed", error?.status ?? "unknown");
+    console.error("[vanta-online] account provisioning failed", error?.status ?? "unknown", error?.message ?? error?.code ?? "no details");
     return failure(503, "registration_unavailable", "Não foi possível criar a conta agora.");
   }
 
@@ -366,7 +421,7 @@ async function convertGuest(request: Request, body: Record<string, unknown>, svc
   });
   if (error || !data.user) {
     if (error && isNameConflict(error.message)) return failure(409, "identity_taken", "Nome de usuário ou de exibição indisponível.");
-    console.error("[vanta-online] guest conversion failed", error?.status ?? "unknown");
+    console.error("[vanta-online] guest conversion failed", error?.status ?? "unknown", error?.message ?? error?.code ?? "no details");
     return failure(503, "conversion_unavailable", "Não foi possível converter a sessão agora.");
   }
 
@@ -779,7 +834,7 @@ async function readLimitedBody(request: Request, maxBytes: number): Promise<stri
 }
 
 async function route(request: Request): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response("", { status: 204, headers: CORS_HEADERS });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
   if (request.method !== "POST") return failure(405, "method_not_allowed", "Use POST.");
   const contentLength = Number(request.headers.get("content-length") ?? 0);
   if (contentLength > 16_384) return failure(413, "request_too_large", "Solicitação muito grande.");
@@ -806,6 +861,8 @@ async function route(request: Request): Promise<Response> {
   if (!profile) return failure(403, "profile_missing", "A identidade online não possui um perfil válido.");
 
   switch (action) {
+    case "cleanup_smoke_guest":
+      return cleanupSmokeGuest(svc, userId, profile, user.app_metadata);
     case "convert_guest":
       return convertGuest(request, body, svc, userId);
     case "profile":
@@ -947,7 +1004,7 @@ async function route(request: Request): Promise<Response> {
   }
 }
 
-async function handler(request: Request): Promise<Response> {
+export async function handleRequest(request: Request): Promise<Response> {
   try {
     return await route(request);
   } catch (error) {
@@ -956,4 +1013,4 @@ async function handler(request: Request): Promise<Response> {
   }
 }
 
-if (typeof Deno !== "undefined") Deno.serve(handler);
+if (typeof Deno !== "undefined") Deno.serve(handleRequest);

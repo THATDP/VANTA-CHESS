@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_live_online_smoke:
+        description: "Create two disposable guests and a private live game to test Auth, Realtime, and multiplayer; clean up after the run."
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -46,10 +52,29 @@ jobs:
       - name: Type-check Supabase Edge Function
         run: deno check --config supabase/functions/deno.json supabase/functions/vanta-online/index.ts
 
+      - name: Smoke-test deployed Supabase Edge Function HTTP/CORS contract
+        run: node scripts/smoke-supabase-edge.mjs
+
+      - name: Smoke-test live Supabase Auth, Realtime, and two-client play
+        if: github.event_name == 'workflow_dispatch' && inputs.run_live_online_smoke == true
+        timeout-minutes: 4
+        run: node scripts/smoke-supabase-online.mjs
+
       - name: Build static GitHub Pages export
         run: npm run build
         env:
           NEXT_PUBLIC_BASE_PATH: "/${{ github.event.repository.name }}"
+
+      - name: Smoke-test exported routes, pieces, and Stockfish Worker/WASM
+        run: node scripts/smoke-static-pages.mjs
+        env:
+          NEXT_PUBLIC_BASE_PATH: "/${{ github.event.repository.name }}"
+
+      - name: Verify the exported site in real Chrome (Stockfish WASM, tab resume, WASM 404 fallback, 3D pieces, audio)
+        run: node scripts/verify-browser.mjs
+        env:
+          NEXT_PUBLIC_BASE_PATH: "/${{ github.event.repository.name }}"
+          CHROME_BIN: /usr/bin/google-chrome
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -69,9 +94,59 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
       - name: Deploy static site
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Verify the published site in real Chrome (Stockfish WASM, tab resume, WASM 404 fallback, 3D pieces, audio)
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          CHROME_BIN: /usr/bin/google-chrome
+        run: VERIFY_BASE_URL="${PAGE_URL%/}" node scripts/verify-browser.mjs
+
+      - name: Verify the published Pages routes and engine assets over HTTPS
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -euo pipefail
+          base="${PAGE_URL%/}"
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/" -o /tmp/vanta-home.html
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/engine/stockfish.js" -o /tmp/vanta-stockfish.js
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors -D /tmp/vanta-wasm.headers "$base/engine/stockfish.wasm" -o /tmp/vanta-stockfish.wasm
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/pieces/cburnett/wK.svg" -o /tmp/vanta-piece.svg
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/pieces/s3d-wood/wK.webp" -o /tmp/vanta-staunton.webp
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/pieces/STAUNTON-PIECES-LICENSE.txt" -o /tmp/vanta-staunton-license.txt
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/engine/COPYING.txt" -o /tmp/vanta-stockfish-license.txt
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/engine/stockfish.js-v19.0.2-source.tar.gz" -o /tmp/vanta-stockfish-source.tar.gz
+          curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/api/health" -o /tmp/vanta-health.json
+          for route in play analysis history customize settings online; do
+            curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/$route/" -o "/tmp/vanta-$route.html"
+          done
+          grep -qi '<title>VANTA CHESS' /tmp/vanta-home.html
+          grep -qi '<title>Jogar' /tmp/vanta-play.html
+          grep -qi '<title>Análise' /tmp/vanta-analysis.html
+          grep -qi '<title>Histórico' /tmp/vanta-history.html
+          grep -qi '<title>Personalização' /tmp/vanta-customize.html
+          grep -qi '<title>Configurações' /tmp/vanta-settings.html
+          grep -qi '<title>Online' /tmp/vanta-online.html
+          grep -qi 'Stockfish.js 19' /tmp/vanta-stockfish.js
+          grep -qi '^content-type: application/wasm' /tmp/vanta-wasm.headers
+          grep -qi '<svg' /tmp/vanta-piece.svg
+          grep -qi 'Copyright (c) 2014 clarkerubber' /tmp/vanta-staunton-license.txt
+          grep -qi 'GNU GENERAL PUBLIC LICENSE' /tmp/vanta-stockfish-license.txt
+          node -e 'const fs=require("node:fs"); const wasm=fs.readFileSync("/tmp/vanta-stockfish.wasm"); if (!wasm.subarray(0,4).equals(Buffer.from([0,97,115,109]))) throw Error("invalid published WASM signature"); const webp=fs.readFileSync("/tmp/vanta-staunton.webp"); if (webp.toString("ascii",0,4)!=="RIFF"||webp.toString("ascii",8,12)!=="WEBP") throw Error("invalid published Staunton WebP"); const source=fs.readFileSync("/tmp/vanta-stockfish-source.tar.gz"); if(source[0]!==31||source[1]!==139) throw Error("invalid Stockfish source archive"); const health=JSON.parse(fs.readFileSync("/tmp/vanta-health.json","utf8")); if(health.ok!==true||health.runtime!=="static") throw Error("published API health route returned unexpected JSON"); console.log(`Published WASM OK: ${wasm.length} bytes; Staunton WebP, source/license assets, all routes and health endpoint OK`);'

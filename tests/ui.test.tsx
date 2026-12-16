@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
@@ -14,6 +15,30 @@ import { CustomizeView } from "@/features/customize/CustomizeView";
 import { SettingsView } from "@/features/settings/SettingsView";
 import { HistoryView } from "@/features/history/HistoryView";
 import { HomeView } from "@/features/home/HomeView";
+import { Board } from "@/components/board/Board";
+import { applyMove, legalTargets } from "@/core/chess/position";
+import { loadSettings, resetSettings, setSection, SETTINGS_KEY } from "@/settings/store";
+
+const PROMOTION_FEN = "1r6/P6k/8/8/8/8/8/K7 w - - 0 1";
+
+function PromotionBoard() {
+  const [fen, setFen] = useState(PROMOTION_FEN);
+  return (
+    <AppProviders>
+      <Board
+        fen={fen}
+        orientation="w"
+        legalMoves={legalTargets(fen)}
+        movableColor="w"
+        onMove={(move) => {
+          const next = applyMove(fen, move);
+          if (next) setFen(next.fen);
+        }}
+        label="Tabuleiro de teste"
+      />
+    </AppProviders>
+  );
+}
 
 beforeAll(() => {
   // jsdom não implementa PointerEvent: usamos MouseEvent com os campos extras.
@@ -101,5 +126,42 @@ describe("interface (jsdom)", () => {
       expect(after).toBe("#3b312a");
       expect(after).not.toBe(before);
     });
+  });
+
+  it("uses the selected piece set through capture-promotion and restores it from storage", async () => {
+    resetSettings();
+    setSection("board", { pieceSet: "cburnett" });
+    const first = render(<PromotionBoard />);
+    let board = await screen.findByRole("application", { name: "Tabuleiro de teste" });
+    const initialPieces = [...board.querySelectorAll<HTMLElement>(".piece")];
+    expect(initialPieces).toHaveLength(4);
+    expect(initialPieces.some((piece) => piece.style.backgroundImage.includes("/pieces/cburnett/wP.svg"))).toBe(true);
+
+    tap(board, 0, 6); // a7
+    tap(board, 1, 7); // b8, captures the rook and promotes
+    const promotionDialog = await screen.findByRole("dialog", { name: "Escolha a peça para a promoção" });
+    fireEvent.click(within(promotionDialog).getByRole("button", { name: "Cavalo" }));
+    await waitFor(() => {
+      const pieces = [...board.querySelectorAll<HTMLElement>(".piece")];
+      expect(pieces).toHaveLength(3);
+      expect(pieces.some((piece) => piece.style.backgroundImage.includes("/pieces/cburnett/wN.svg"))).toBe(true);
+    });
+
+    const savedSettings = localStorage.getItem(SETTINGS_KEY);
+    expect(savedSettings).not.toBeNull();
+    expect(JSON.parse(savedSettings!).settings.board.pieceSet).toBe("cburnett");
+    first.unmount();
+    resetSettings();
+    localStorage.setItem(SETTINGS_KEY, savedSettings!);
+    expect(loadSettings().board.pieceSet).toBe("cburnett");
+
+    render(<PromotionBoard />);
+    board = await screen.findByRole("application", { name: "Tabuleiro de teste" });
+    await waitFor(() => {
+      expect([...board.querySelectorAll<HTMLElement>(".piece")].some(
+        (piece) => piece.style.backgroundImage.includes("/pieces/cburnett/wP.svg"),
+      )).toBe(true);
+    });
+    resetSettings();
   });
 });
