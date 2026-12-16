@@ -779,7 +779,7 @@ async function readLimitedBody(request: Request, maxBytes: number): Promise<stri
 }
 
 async function route(request: Request): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response("", { status: 204, headers: CORS_HEADERS });
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
   if (request.method !== "POST") return failure(405, "method_not_allowed", "Use POST.");
   const contentLength = Number(request.headers.get("content-length") ?? 0);
   if (contentLength > 16_384) return failure(413, "request_too_large", "Solicitação muito grande.");
@@ -947,7 +947,7 @@ async function route(request: Request): Promise<Response> {
   }
 }
 
-async function handler(request: Request): Promise<Response> {
+export async function handleRequest(request: Request): Promise<Response> {
   try {
     return await route(request);
   } catch (error) {
@@ -956,4 +956,4 @@ async function handler(request: Request): Promise<Response> {
   }
 }
 
-if (typeof Deno !== "undefined") Deno.serve(handler);
+if (typeof Deno !== "undefined") Deno.serve(handleRequest);
