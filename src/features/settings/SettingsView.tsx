@@ -188,7 +188,15 @@ function EngineSettings() {
           {snap.backend === "asm" && " · modo asm.js (lento)"}
         </span>
         <div className="flex gap-2">
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => void engine.warmUp().catch(() => undefined)} disabled={snap.status === "loading"}>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => {
+              engine.reset();
+              void engine.warmUp().catch(() => undefined);
+            }}
+            disabled={snap.status === "loading"}
+          >
             Testar motor
           </button>
           <button type="button" className="btn btn-outline btn-sm" onClick={() => engine.terminate()} disabled={snap.status === "idle"}>
