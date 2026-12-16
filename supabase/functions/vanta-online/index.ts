@@ -1,6 +1,12 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.120.0";
 import { Chess, type Square as ChessSquare } from "npm:chess.js@1.4.0";
-import { smokeCleanupDecision, type SmokeCleanupGame, type SmokeCleanupProfile } from "./cleanup.ts";
+import {
+  smokeAccountCleanupDecision,
+  smokeCleanupDecision,
+  type SmokeCleanupGame,
+  type SmokeCleanupProfile,
+} from "./cleanup.ts";
+import { markReadRequest, normalizedSearchTerm, presenceAway, validUuid } from "./social.ts";
 
 const ENV = typeof Deno !== "undefined" ? Deno.env : { get: (_name: string) => undefined };
 const CORS_HEADERS = {
@@ -299,7 +305,7 @@ async function createGuest(request: Request, body: Record<string, unknown>, svc:
 async function cleanupSmokeGuest(
   svc: Services,
   userId: string,
-  profile: { is_guest: boolean; display_name: string },
+  profile: { is_guest: boolean; display_name: string; username_normalized?: string | null },
   userAppMetadata: Record<string, unknown>,
 ): Promise<Response> {
   const { data: games, error: gamesError } = await svc.admin
@@ -315,13 +321,15 @@ async function cleanupSmokeGuest(
   if (participantIds.length) {
     const { data, error } = await svc.admin
       .from("profiles")
-      .select("id,is_guest,display_name")
+      .select("id,is_guest,display_name,username_normalized")
       .in("id", participantIds);
     if (error || !data) return failure(503, "cleanup_unavailable", "Não foi possível conferir os jogadores descartáveis.");
     participants = data as SmokeCleanupProfile[];
   }
 
-  const decision = smokeCleanupDecision({ userId, profile, userAppMetadata, games: typedGames, participants });
+  const decision = profile.is_guest
+    ? smokeCleanupDecision({ userId, profile, userAppMetadata, games: typedGames, participants })
+    : smokeAccountCleanupDecision({ userId, profile, userAppMetadata, games: typedGames, participants });
   if (!decision.allowed) {
     return decision.reason === "identity"
       ? failure(403, "cleanup_not_allowed", "Esta sessão não é uma identidade descartável do teste.")
@@ -585,6 +593,8 @@ async function startPrivateGame(body: Record<string, unknown>, admin: SupabaseCl
     return failure(503, "game_unavailable", "Não foi possível criar a sala agora.");
   }
   await admin.rpc("vanta_touch_presence", { p_game_id: id, p_user_id: userId });
+  const { error: pingError } = await admin.rpc("vanta_presence_ping", { p_user_id: userId, p_away: false });
+  if (pingError) console.error("[vanta-online] presence ping failed", pingError.code ?? "unknown");
   return jsonResponse({ game: await gameSnapshot(admin, id, userId) });
 }
 
@@ -762,7 +772,12 @@ async function handleMove(body: Record<string, unknown>, admin: SupabaseClient, 
       "invalid-transition": [409, "invalid_transition", "O lance precisa ser sincronizado."],
     };
     const [status, code, message] = messages[commit.reason ?? ""] ?? [409, "move_rejected", "O servidor rejeitou o lance."];
+    if (commit.reason === "timeout") await notifyGameEndIfFinished(admin, gameId, userId);
     return jsonResponse({ error: message, code, game: await gameSnapshot(admin, gameId, userId) }, status);
+  }
+  if (commit?.duplicate !== true) {
+    await notifyOpponentMove(admin, gameId, userId, move.ply, move.san);
+    if (outcome.result !== "*") await notifyGameEnd(admin, gameId, userId);
   }
   return jsonResponse({ game: await gameSnapshot(admin, gameId, userId), duplicate: commit?.duplicate === true });
 }
@@ -778,7 +793,7 @@ async function historyForUser(admin: SupabaseClient, userId: string) {
   if (error) throw new Error("Online history unavailable.");
   const opponents = [...new Set((data ?? []).flatMap((game) => [game.white_player_id, game.black_player_id]).filter((id) => id !== userId))];
   const { data: profileRows, error: profileError } = opponents.length
-    ? await admin.from("profiles").select("id,display_name,is_guest,username").in("id", opponents)
+    ? await admin.from("profiles").select("id,display_name,is_guest,username,avatar_url").in("id", opponents)
     : { data: [], error: null };
   if (profileError) throw new Error("Online history profiles unavailable.");
   const profileMap = new Map((profileRows ?? []).map((profile) => [profile.id, profile]));
@@ -800,9 +815,39 @@ async function historyForUser(admin: SupabaseClient, userId: string) {
       endedAt: game.ended_at,
       opponent: opponent?.display_name ?? "Jogador",
       opponentIsGuest: opponent?.is_guest ?? false,
+      opponentUsername: opponent?.username ?? null,
+      opponentAvatarUrl: opponent?.avatar_url ?? null,
       outcome: draw ? "draw" : won ? "win" : "loss",
     };
   });
+}
+
+async function notifyOpponentMove(
+  admin: SupabaseClient,
+  gameId: string,
+  actorId: string,
+  ply: number,
+  san: string,
+): Promise<void> {
+  const { error } = await admin.rpc("vanta_notify_move", {
+    p_game_id: gameId,
+    p_actor_id: actorId,
+    p_ply: ply,
+    p_san: san,
+  });
+  // Best-effort after the committed move: never fail the response.
+  if (error) console.error("[vanta-online] move notification failed", error.code ?? "unknown");
+}
+
+async function notifyGameEnd(admin: SupabaseClient, gameId: string, actorId: string): Promise<void> {
+  const { error } = await admin.rpc("vanta_notify_game_end", { p_game_id: gameId, p_actor_id: actorId });
+  if (error) console.error("[vanta-online] game-end notification failed", error.code ?? "unknown");
+}
+
+async function notifyGameEndIfFinished(admin: SupabaseClient, gameId: string, actorId: string): Promise<void> {
+  const { data, error } = await admin.from("games").select("status").eq("id", gameId).maybeSingle();
+  if (error || data?.status !== "finished") return;
+  await notifyGameEnd(admin, gameId, actorId);
 }
 
 async function readLimitedBody(request: Request, maxBytes: number): Promise<string | null> {
@@ -890,6 +935,212 @@ async function route(request: Request): Promise<Response> {
     }
     case "history":
       return jsonResponse({ games: await historyForUser(svc.admin, userId) });
+    case "ping_presence": {
+      const { error } = await svc.admin.rpc("vanta_presence_ping", {
+        p_user_id: userId,
+        p_away: presenceAway(body.away),
+      });
+      if (error) return failure(503, "presence_unavailable", "Não foi possível atualizar sua presença.");
+      return jsonResponse({ ok: true });
+    }
+    case "search_users": {
+      const term = normalizedSearchTerm(body.query);
+      if (!await consumeLimit(svc.admin, `search:${userId}`, 30, 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas buscas. Aguarde um minuto antes de tentar novamente.");
+      }
+      if (!term) return jsonResponse({ users: [] });
+      const { data, error } = await svc.admin.rpc("vanta_search_users", { p_user_id: userId, p_query: term });
+      if (error || !data || typeof data !== "object") return failure(503, "search_unavailable", "A busca de jogadores não está disponível agora.");
+      return jsonResponse({ users: Array.isArray((data as { users?: unknown[] }).users) ? (data as { users: unknown[] }).users : [] });
+    }
+    case "social_state": {
+      const { data, error } = await svc.admin.rpc("vanta_social_state", { p_user_id: userId });
+      if (error || !data || typeof data !== "object") return failure(503, "social_unavailable", "Não foi possível carregar seus amigos agora.");
+      return jsonResponse(data as Record<string, unknown>);
+    }
+    case "friend_request_send": {
+      const targetId = validUuid(body.userId);
+      if (!targetId) return failure(400, "invalid_user", "Jogador inválido.");
+      if (!await consumeLimit(svc.admin, `friend:${userId}`, 20, 10 * 60 * 1000)) {
+        return failure(429, "rate_limited", "Limite de pedidos de amizade atingido. Tente novamente mais tarde.");
+      }
+      const { data, error } = await svc.admin.rpc("vanta_friend_request_send", { p_user_id: userId, p_target_id: targetId });
+      if (error) return failure(503, "friend_unavailable", "Não foi possível enviar o pedido agora.");
+      const result = data as { ok?: boolean; reason?: string; request_id?: string; status?: string };
+      if (result?.ok !== true) {
+        const messages: Record<string, [number, string, string]> = {
+          self: [400, "self_request", "Você não pode adicionar a si mesmo."],
+          "not-found": [404, "user_not_found", "Jogador não encontrado."],
+          "already-friends": [409, "already_friends", "Vocês já são amigos."],
+          duplicate: [409, "request_pending", "Já existe um pedido de amizade pendente."],
+        };
+        const [status, code, message] = messages[result?.reason ?? ""] ?? [409, "friend_rejected", "Não foi possível enviar o pedido."];
+        return failure(status, code, message);
+      }
+      return jsonResponse({ ok: true, status: result.status, requestId: result.request_id ?? null, autoAccepted: result.status === "accepted" });
+    }
+    case "friend_request_respond": {
+      const requestId = validUuid(body.requestId);
+      const decision = body.decision === "accept" || body.decision === "decline" ? body.decision : null;
+      if (!requestId || !decision) return failure(400, "invalid_request", "Pedido inválido.");
+      const { data, error } = await svc.admin.rpc("vanta_friend_request_respond", {
+        p_user_id: userId,
+        p_request_id: requestId,
+        p_action: decision,
+      });
+      if (error) return failure(503, "friend_unavailable", "Não foi possível responder ao pedido agora.");
+      const result = data as { ok?: boolean; reason?: string; status?: string };
+      if (result?.ok !== true) {
+        const messages: Record<string, [number, string, string]> = {
+          "not-found": [404, "request_not_found", "Pedido não encontrado."],
+          "already-responded": [409, "request_closed", "Este pedido já foi respondido."],
+          "invalid-action": [400, "invalid_action", "Ação inválida."],
+        };
+        const [status, code, message] = messages[result?.reason ?? ""] ?? [409, "friend_rejected", "Não foi possível responder ao pedido."];
+        return failure(status, code, message);
+      }
+      return jsonResponse({ ok: true, status: result.status });
+    }
+    case "friend_request_cancel": {
+      const requestId = validUuid(body.requestId);
+      if (!requestId) return failure(400, "invalid_request", "Pedido inválido.");
+      const { data, error } = await svc.admin.rpc("vanta_friend_request_cancel", { p_user_id: userId, p_request_id: requestId });
+      if (error) return failure(503, "friend_unavailable", "Não foi possível cancelar o pedido agora.");
+      const result = data as { ok?: boolean; reason?: string; status?: string };
+      if (result?.ok !== true) {
+        return failure(409, result?.reason === "already-responded" ? "request_closed" : "request_not_found",
+          result?.reason === "already-responded" ? "Este pedido já foi respondido." : "Pedido não encontrado.");
+      }
+      return jsonResponse({ ok: true, status: result.status });
+    }
+    case "friend_remove": {
+      const friendId = validUuid(body.userId);
+      if (!friendId) return failure(400, "invalid_user", "Jogador inválido.");
+      if (!await consumeLimit(svc.admin, `friendrm:${userId}`, 30, 10 * 60 * 1000)) {
+        return failure(429, "rate_limited", "Muitas alterações de amizade. Aguarde antes de tentar novamente.");
+      }
+      const { data, error } = await svc.admin.rpc("vanta_friend_remove", { p_user_id: userId, p_friend_id: friendId });
+      if (error) return failure(503, "friend_unavailable", "Não foi possível remover o amigo agora.");
+      const result = data as { ok?: boolean; reason?: string };
+      if (result?.ok !== true) return failure(404, "not_friends", "Essa pessoa não está na sua lista de amigos.");
+      return jsonResponse({ ok: true });
+    }
+    case "game_invite_create": {
+      const recipientId = validUuid(body.recipientId);
+      const tc = timeControlValue(body);
+      const color = colorCode(body.color);
+      if (!recipientId || !tc || !color) return failure(400, "invalid_invite_request", "Convite inválido.");
+      if (!await consumeLimit(svc.admin, `ginvite:${userId}`, 12, 10 * 60 * 1000)) {
+        return failure(429, "rate_limited", "Limite de convites de partida atingido. Tente novamente mais tarde.");
+      }
+      const { data, error } = await svc.admin.rpc("vanta_game_invite_create", {
+        p_sender_id: userId,
+        p_recipient_id: recipientId,
+        p_initial_ms: tc.initialMs,
+        p_increment_ms: tc.incrementMs,
+        p_color: color,
+      });
+      if (error) return failure(503, "invite_unavailable", "Não foi possível criar o convite de partida agora.");
+      const result = data as { ok?: boolean; reason?: string; invite_id?: string; game_id?: string; expires_at?: string };
+      if (result?.ok !== true) {
+        const messages: Record<string, [number, string, string]> = {
+          self: [400, "self_invite", "Você não pode convidar a si mesmo."],
+          "not-found": [404, "user_not_found", "Jogador não encontrado."],
+          "not-friends": [403, "not_friends", "Só é possível convidar amigos."],
+          duplicate: [409, "invite_pending", "Já existe um convite pendente para esta pessoa."],
+          "invalid-time-control": [400, "invalid_game_setup", "Controle de tempo inválido."],
+          "invalid-color": [400, "invalid_game_setup", "Cor inválida."],
+        };
+        const [status, code, message] = messages[result?.reason ?? ""] ?? [409, "invite_rejected", "Não foi possível criar o convite."];
+        return failure(status, code, message);
+      }
+      return jsonResponse({
+        invite: {
+          id: result.invite_id,
+          gameId: result.game_id,
+          expiresAt: result.expires_at,
+        },
+      });
+    }
+    case "game_invite_respond": {
+      const inviteId = validUuid(body.inviteId);
+      const inviteDecision = body.decision === "accept" || body.decision === "decline" ? body.decision : null;
+      if (!inviteId || !inviteDecision) return failure(400, "invalid_request", "Convite inválido.");
+      const { data, error } = await svc.admin.rpc("vanta_game_invite_respond", {
+        p_user_id: userId,
+        p_invite_id: inviteId,
+        p_action: inviteDecision,
+      });
+      if (error) return failure(503, "invite_unavailable", "Não foi possível responder ao convite agora.");
+      const result = data as { ok?: boolean; reason?: string; status?: string; game_id?: string };
+      if (result?.ok !== true) {
+        const messages: Record<string, [number, string, string]> = {
+          "not-found": [404, "invite_not_found", "Convite não encontrado."],
+          expired: [409, "invite_expired", "Este convite expirou."],
+          "already-responded": [409, "invite_closed", "Este convite já foi respondido."],
+          "game-unavailable": [409, "game_unavailable", "A partida deste convite não está mais disponível."],
+          "join-failed": [409, "join_failed", "Não foi possível entrar na partida do convite."],
+          "invalid-action": [400, "invalid_action", "Ação inválida."],
+        };
+        const [status, code, message] = messages[result?.reason ?? ""] ?? [409, "invite_rejected", "Não foi possível responder ao convite."];
+        return failure(status, code, message);
+      }
+      if (result.status === "accepted" && result.game_id) {
+        try {
+          return jsonResponse({ ok: true, status: "accepted", game: await gameSnapshot(svc.admin, result.game_id, userId) });
+        } catch {
+          return failure(503, "snapshot_unavailable", "A partida foi iniciada, mas o estado não pôde ser carregado.");
+        }
+      }
+      return jsonResponse({ ok: true, status: result.status });
+    }
+    case "game_invite_cancel": {
+      const inviteId = validUuid(body.inviteId);
+      if (!inviteId) return failure(400, "invalid_request", "Convite inválido.");
+      const { data, error } = await svc.admin.rpc("vanta_game_invite_cancel", { p_user_id: userId, p_invite_id: inviteId });
+      if (error) return failure(503, "invite_unavailable", "Não foi possível cancelar o convite agora.");
+      const result = data as { ok?: boolean; reason?: string };
+      if (result?.ok !== true) {
+        return failure(409, result?.reason === "already-responded" ? "invite_closed" : "invite_not_found",
+          result?.reason === "already-responded" ? "Este convite já foi respondido." : "Convite não encontrado.");
+      }
+      return jsonResponse({ ok: true });
+    }
+    case "my_games": {
+      const { data, error } = await svc.admin.rpc("vanta_my_games", { p_user_id: userId });
+      if (error || !data || typeof data !== "object") return failure(503, "games_unavailable", "Não foi possível carregar suas partidas agora.");
+      const payload = data as { live?: unknown; serverNowMs?: unknown };
+      return jsonResponse({
+        live: Array.isArray(payload.live) ? payload.live : [],
+        serverNowMs: typeof payload.serverNowMs === "number" ? payload.serverNowMs : Date.now(),
+      });
+    }
+    case "notifications": {
+      const limit = Number.isInteger(Number(body.limit)) ? Math.max(1, Math.min(Number(body.limit), 100)) : 50;
+      const { data, error } = await svc.admin.rpc("vanta_notifications_list", { p_user_id: userId, p_limit: limit });
+      if (error || !data || typeof data !== "object") return failure(503, "notifications_unavailable", "Não foi possível carregar suas notificações agora.");
+      const payload = data as { notifications?: unknown; unread?: unknown; serverNowMs?: unknown };
+      return jsonResponse({
+        notifications: Array.isArray(payload.notifications) ? payload.notifications : [],
+        unread: typeof payload.unread === "number" ? payload.unread : 0,
+        serverNowMs: typeof payload.serverNowMs === "number" ? payload.serverNowMs : Date.now(),
+      });
+    }
+    case "notifications_read": {
+      const request = markReadRequest(body);
+      if (!request) return failure(400, "invalid_read_request", "Seleção de notificações inválida.");
+      const { data, error } = await svc.admin.rpc("vanta_notifications_mark_read", {
+        p_user_id: userId,
+        p_ids: request.ids,
+        p_all: request.all,
+      });
+      if (error || !data || typeof data !== "object") return failure(503, "notifications_unavailable", "Não foi possível atualizar as notificações agora.");
+      const payload = data as { updated?: unknown; unread?: unknown };
+      return jsonResponse({
+        updated: typeof payload.updated === "number" ? payload.updated : 0,
+        unread: typeof payload.unread === "number" ? payload.unread : 0,
+      });
+    }
     case "list_public":
       return jsonResponse({ games: await publicLobbies(svc.admin) });
     case "match_public": {
@@ -946,7 +1197,9 @@ async function route(request: Request): Promise<Response> {
         return failure(429, "rate_limited", "Muitas sincronizações. Aguarde um minuto.");
       }
       try {
-        return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId) });
+        const snapshot = await gameSnapshot(svc.admin, gameId, userId);
+        if (snapshot.status === "finished") await notifyGameEndIfFinished(svc.admin, gameId, userId);
+        return jsonResponse({ game: snapshot });
       } catch {
         return failure(404, "game_not_found", "Partida não encontrada para esta sessão.");
       }
@@ -957,10 +1210,17 @@ async function route(request: Request): Promise<Response> {
       if (!await consumeLimit(svc.admin, `presence:${userId}`, 60, 60 * 1000)) {
         return failure(429, "rate_limited", "Muitas atualizações de presença. Aguarde um minuto.");
       }
-      const { data, error } = await svc.admin.rpc("vanta_touch_presence", { p_game_id: gameId, p_user_id: userId });
+      const away = presenceAway(body.away);
+      const { data, error } = away
+        ? await svc.admin.rpc("vanta_mark_absent", { p_game_id: gameId, p_user_id: userId })
+        : await svc.admin.rpc("vanta_touch_presence", { p_game_id: gameId, p_user_id: userId });
       if (error || data !== true) return failure(404, "game_not_found", "Partida não encontrada para esta sessão.");
+      const { error: pingError } = await svc.admin.rpc("vanta_presence_ping", { p_user_id: userId, p_away: away });
+      if (pingError) console.error("[vanta-online] presence ping failed", pingError.code ?? "unknown");
       try {
-        return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId) });
+        const snapshot = await gameSnapshot(svc.admin, gameId, userId);
+        if (snapshot.status === "finished") await notifyGameEndIfFinished(svc.admin, gameId, userId);
+        return jsonResponse({ game: snapshot });
       } catch {
         return failure(404, "game_not_found", "Partida não encontrada para esta sessão.");
       }
@@ -987,6 +1247,7 @@ async function route(request: Request): Promise<Response> {
         };
         return failure(409, response.reason ?? "draw_rejected", messages[response.reason ?? ""] ?? "A oferta de empate foi rejeitada.");
       }
+      if (drawAction === "accept") await notifyGameEndIfFinished(svc.admin, gameId, userId);
       return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId) });
     }
     case "resign": {
@@ -997,6 +1258,7 @@ async function route(request: Request): Promise<Response> {
       if (error) return failure(503, "resign_unavailable", "Não foi possível encerrar a partida.");
       const response = data as { ok?: boolean; reason?: string };
       if (response?.ok === false) return failure(409, response.reason ?? "resign_rejected", response.reason === "timeout" ? "O tempo terminou antes do abandono." : "A partida já terminou.");
+      await notifyGameEndIfFinished(svc.admin, gameId, userId);
       return jsonResponse({ game: await gameSnapshot(svc.admin, gameId, userId) });
     }
     default:

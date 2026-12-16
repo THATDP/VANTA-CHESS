@@ -16,6 +16,7 @@ import { opposite } from "@/core/chess/types";
 import type { ClockSnapshot } from "@/core/controller/types";
 import { buildPgn, pgnDate } from "@/core/chess/pgn";
 import { onlineAction, loadOnlineGame } from "@/online/client";
+import { markGameNotificationsRead, setPresenceFromEvent } from "@/online/hub";
 import type { OnlineActionError, OnlineGame } from "@/online/types";
 import { supabase } from "@/online/supabase";
 import { useSettings } from "@/settings/store";
@@ -93,12 +94,17 @@ export function OnlineGameView({
     setLoading(false);
   }, [setViewPly]);
 
+  const markedRead = useRef(false);
   const refresh = useCallback(async (quiet = false) => {
     const startedAt = Date.now();
     if (!quiet) setLoading(true);
     try {
       const next = await loadOnlineGame(gameId);
       applyServerGame(next, startedAt, Date.now());
+      if (!markedRead.current) {
+        markedRead.current = true;
+        void markGameNotificationsRead(gameId);
+      }
       setConnection((current) => current === "live" || current === "subscribed" ? current : "polling");
     } catch (cause) {
       setLoading(false);
@@ -111,8 +117,12 @@ export function OnlineGameView({
 
   const heartbeat = useCallback(async () => {
     const startedAt = Date.now();
+    const away = typeof document !== "undefined" && document.hidden;
     try {
-      const response = await onlineAction<{ game: OnlineGame }>("heartbeat", { gameId });
+      // Tab hidden = present but away: the server stops treating this player as
+      // actively watching so opponent moves can be notified, while the
+      // opponent's online indicator keeps its existing heartbeat meaning.
+      const response = await onlineAction<{ game: OnlineGame }>("heartbeat", { gameId, away });
       applyServerGame(response.game, startedAt, Date.now());
       if (typeof navigator === "undefined" || navigator.onLine) setConnection((current) => current === "live" || current === "subscribed" ? current : "polling");
     } catch (cause) {
@@ -136,6 +146,10 @@ export function OnlineGameView({
       void refresh(true);
     };
     window.addEventListener("online", onOnline);
+    const onVisibility = () => {
+      if (mounted) void heartbeat();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     const onRealtimeEvent = () => {
       if (!mounted) return;
       setConnection("live");
@@ -145,7 +159,11 @@ export function OnlineGameView({
       .channel(`vanta-game-${gameId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "games", filter: `id=eq.${gameId}` }, onRealtimeEvent)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "game_moves", filter: `game_id=eq.${gameId}` }, onRealtimeEvent)
-      .on("postgres_changes", { event: "*", schema: "public", table: "game_presence", filter: `game_id=eq.${gameId}` }, onRealtimeEvent)
+      .on("postgres_changes", { event: "*", schema: "public", table: "game_presence", filter: `game_id=eq.${gameId}` }, (payload) => {
+        const row = (payload.new ?? {}) as { user_id?: string; last_seen_at?: string; away?: boolean };
+        if (row.user_id && row.last_seen_at) setPresenceFromEvent(row.user_id, row.last_seen_at, row.away === true);
+        onRealtimeEvent();
+      })
       .subscribe((status) => {
         if (!mounted) return;
         if (status === "SUBSCRIBED") {
@@ -162,6 +180,7 @@ export function OnlineGameView({
       window.clearInterval(poll);
       window.clearInterval(presence);
       window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibility);
       void supabase.removeChannel(channel);
     };
   }, [gameId, heartbeat, refresh]);

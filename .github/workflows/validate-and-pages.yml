@@ -10,6 +10,11 @@ on:
         type: boolean
         required: false
         default: false
+      run_live_social_smoke:
+        description: "Create two disposable registered accounts plus one guest and verify friends, invites, notifications, presence, resumable games and RLS against the live backend; clean up after the run (~12 min)."
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -52,6 +57,9 @@ jobs:
       - name: Type-check Supabase Edge Function
         run: deno check --config supabase/functions/deno.json supabase/functions/vanta-online/index.ts
 
+      - name: Build deployable Supabase Edge Function bundle
+        run: npm run build:edge
+
       - name: Smoke-test deployed Supabase Edge Function HTTP/CORS contract
         run: node scripts/smoke-supabase-edge.mjs
 
@@ -59,6 +67,11 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.run_live_online_smoke == true
         timeout-minutes: 4
         run: node scripts/smoke-supabase-online.mjs
+
+      - name: Smoke-test live Supabase social system with two accounts (friends, invites, notifications, RLS)
+        if: github.event_name == 'workflow_dispatch' && inputs.run_live_social_smoke == true
+        timeout-minutes: 25
+        run: node scripts/smoke-supabase-social.mjs
 
       - name: Build static GitHub Pages export
         run: npm run build

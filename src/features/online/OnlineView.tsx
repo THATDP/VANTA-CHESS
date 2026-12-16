@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { Icon, LogoMark } from "@/components/ui/Icon";
 import { loadProfile, onlineAction } from "@/online/client";
+import { ensureHubStarted, refreshHub, refreshMyGames } from "@/online/hub";
 import { supabase } from "@/online/supabase";
 import type { OnlineGame, OnlineProfile } from "@/online/types";
 import { OnlineAuthPanel } from "./OnlineAuthPanel";
@@ -24,6 +25,10 @@ export function OnlineView() {
   const [inviteCode, setInviteCode] = useState<string | null>(() => initialQueryValue("invite")?.toUpperCase() ?? null);
   const [joiningInvite, setJoiningInvite] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
+  const [socialFocus, setSocialFocus] = useState<"friends" | "invites" | undefined>(() => {
+    const panel = initialQueryValue("panel");
+    return panel === "friends" || panel === "invites" ? panel : undefined;
+  });
   const inviteAttempted = useRef(false);
 
   useEffect(() => {
@@ -78,16 +83,38 @@ export function OnlineView() {
     setInviteError(null);
     const url = new URL(window.location.href);
     url.searchParams.delete("invite");
+    url.searchParams.delete("panel");
     url.searchParams.set("game", id);
     window.history.replaceState({}, "", url.toString());
   }, []);
+
+  useEffect(() => {
+    ensureHubStarted();
+    const onOpenGame = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (typeof id === "string" && id) openGame(id);
+    };
+    const onOpenSocial = (event: Event) => {
+      const panel = (event as CustomEvent<string>).detail;
+      if (panel === "friends" || panel === "invites") setSocialFocus(panel);
+    };
+    window.addEventListener("vanta:open-game", onOpenGame);
+    window.addEventListener("vanta:open-social", onOpenSocial);
+    return () => {
+      window.removeEventListener("vanta:open-game", onOpenGame);
+      window.removeEventListener("vanta:open-social", onOpenSocial);
+    };
+  }, [openGame]);
 
   const exitGame = useCallback(() => {
     setGameId(null);
     const url = new URL(window.location.href);
     url.searchParams.delete("game");
     url.searchParams.delete("invite");
+    url.searchParams.delete("panel");
     window.history.replaceState({}, "", url.toString());
+    refreshHub({ social: false, notifications: true, games: true });
+    void refreshMyGames();
   }, []);
 
   const signOut = useCallback(async () => {
@@ -169,6 +196,7 @@ export function OnlineView() {
           onProfileChanged={setProfile}
           onSignOut={() => void signOut()}
           onOpenGame={openGame}
+          focus={socialFocus}
         />
       )}
     </>

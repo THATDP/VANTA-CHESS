@@ -1,4 +1,15 @@
-import type { OnlineActionError, OnlineGame, OnlineHistoryItem, OnlineProfile, PublicLobby } from "./types";
+import type {
+  GameInviteCreated,
+  LiveGameSummary,
+  NotificationList,
+  OnlineActionError,
+  OnlineGame,
+  OnlineHistoryItem,
+  OnlineProfile,
+  PublicLobby,
+  SocialState,
+  UserSearchResult,
+} from "./types";
 import { supabase } from "./supabase";
 
 interface ActionPayload {
@@ -113,4 +124,86 @@ export async function loadOnlineGame(gameId: string): Promise<OnlineGame> {
 export async function setOnlineSession(tokens: SessionTokens) {
   const { error } = await supabase.auth.setSession(tokens);
   if (error) throw error;
+}
+
+export async function loadSocialState(): Promise<SocialState> {
+  const response = await onlineAction<Partial<SocialState>>("social_state");
+  return {
+    friends: Array.isArray(response.friends) ? response.friends : [],
+    incomingRequests: Array.isArray(response.incomingRequests) ? response.incomingRequests : [],
+    outgoingRequests: Array.isArray(response.outgoingRequests) ? response.outgoingRequests : [],
+    incomingInvites: Array.isArray(response.incomingInvites) ? response.incomingInvites : [],
+    outgoingInvites: Array.isArray(response.outgoingInvites) ? response.outgoingInvites : [],
+    serverNowMs: typeof response.serverNowMs === "number" ? response.serverNowMs : Date.now(),
+  };
+}
+
+export async function searchUsers(query: string): Promise<UserSearchResult[]> {
+  const response = await onlineAction<{ users: UserSearchResult[] }>("search_users", { query });
+  return Array.isArray(response.users) ? response.users : [];
+}
+
+export async function sendFriendRequest(userId: string): Promise<{ status: string; autoAccepted: boolean }> {
+  const response = await onlineAction<{ status: string; autoAccepted?: boolean }>("friend_request_send", { userId });
+  return { status: response.status, autoAccepted: response.autoAccepted === true };
+}
+
+export async function respondFriendRequest(requestId: string, decision: "accept" | "decline"): Promise<void> {
+  await onlineAction("friend_request_respond", { requestId, decision });
+}
+
+export async function cancelFriendRequest(requestId: string): Promise<void> {
+  await onlineAction("friend_request_cancel", { requestId });
+}
+
+export async function removeFriend(userId: string): Promise<void> {
+  await onlineAction("friend_remove", { userId });
+}
+
+export async function createGameInvite(input: {
+  recipientId: string;
+  initialMs: number;
+  incrementMs: number;
+  color: "white" | "black" | "random";
+}): Promise<GameInviteCreated> {
+  const response = await onlineAction<{ invite: GameInviteCreated }>("game_invite_create", input);
+  return response.invite;
+}
+
+export async function respondGameInvite(inviteId: string, decision: "accept" | "decline"): Promise<{ status: string; game: OnlineGame | null }> {
+  const response = await onlineAction<{ status: string; game?: OnlineGame }>("game_invite_respond", { inviteId, decision });
+  return { status: response.status, game: response.game ?? null };
+}
+
+export async function cancelGameInvite(inviteId: string): Promise<void> {
+  await onlineAction("game_invite_cancel", { inviteId });
+}
+
+export async function loadMyGames(): Promise<{ live: LiveGameSummary[]; serverNowMs: number }> {
+  const response = await onlineAction<{ live: LiveGameSummary[]; serverNowMs?: number }>("my_games");
+  return {
+    live: Array.isArray(response.live) ? response.live : [],
+    serverNowMs: typeof response.serverNowMs === "number" ? response.serverNowMs : Date.now(),
+  };
+}
+
+export async function loadNotifications(limit = 50): Promise<NotificationList> {
+  const response = await onlineAction<Partial<NotificationList>>("notifications", { limit });
+  return {
+    notifications: Array.isArray(response.notifications) ? response.notifications : [],
+    unread: typeof response.unread === "number" ? response.unread : 0,
+    serverNowMs: typeof response.serverNowMs === "number" ? response.serverNowMs : Date.now(),
+  };
+}
+
+export async function markNotificationsRead(input: { ids?: string[]; all?: boolean }): Promise<{ updated: number; unread: number }> {
+  const response = await onlineAction<{ updated?: number; unread?: number }>("notifications_read", input);
+  return {
+    updated: typeof response.updated === "number" ? response.updated : 0,
+    unread: typeof response.unread === "number" ? response.unread : 0,
+  };
+}
+
+export async function pingPresence(away: boolean): Promise<void> {
+  await onlineAction("ping_presence", { away });
 }

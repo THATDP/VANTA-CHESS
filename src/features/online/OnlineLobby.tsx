@@ -7,7 +7,11 @@ import { TIME_CONTROLS, getTimeControl } from "@/play/timeControls";
 import { loadOnlineHistory, listPublicGames, onlineAction } from "@/online/client";
 import { supabase } from "@/online/supabase";
 import type { OnlineHistoryItem, OnlineProfile, PublicLobby } from "@/online/types";
+import { terminationLabel } from "@/online/presentation";
+import { OnlineAvatar } from "./OnlineAvatar";
 import { OnlineProfileCard } from "./OnlineProfileCard";
+import { MyGamesSection } from "./MyGamesSection";
+import { OnlineSocialPanel } from "./OnlineSocialPanel";
 
 function prettyTime(initialMs: number, incrementMs: number): string {
   if (initialMs <= 0) return "Sem relógio";
@@ -27,11 +31,13 @@ export function OnlineLobby({
   onProfileChanged,
   onSignOut,
   onOpenGame,
+  focus,
 }: {
   profile: OnlineProfile;
   onProfileChanged: (profile: OnlineProfile) => void;
   onSignOut: () => void;
   onOpenGame: (id: string) => void;
+  focus?: "friends" | "invites";
 }) {
   const ui = useUi();
   const [timeControlId, setTimeControlId] = useState("3+2");
@@ -234,6 +240,10 @@ export function OnlineLobby({
 
           {error && <p className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm" role="alert">{error}</p>}
 
+          <MyGamesSection userId={profile.id} onOpenGame={onOpenGame} />
+
+          <OnlineSocialPanel focus={focus} onOpenGame={onOpenGame} />
+
           <section aria-labelledby="public-rooms-title">
             <div className="mb-3 flex items-end justify-between gap-3">
               <div>
@@ -283,9 +293,14 @@ export function OnlineLobby({
                   onClick={() => onOpenGame(item.id)}
                   aria-label={`Rever partida: ${item.outcome === "win" ? "vitória" : item.outcome === "loss" ? "derrota" : "empate"} contra ${item.opponent}`}
                 >
-                  <span className="min-w-0">
-                    <span className="block truncate font-medium">{item.outcome === "win" ? "Vitória" : item.outcome === "loss" ? "Derrota" : "Empate"} <span className="font-normal text-faint">· {item.opponent}</span></span>
-                    <span className="mt-0.5 block text-xs text-faint">{prettyDate(item.endedAt)} · {item.plies} lances · {prettyTime(item.initialMs, item.incrementMs)}</span>
+                  <span className="flex min-w-0 items-center gap-3">
+                    <OnlineAvatar size="sm" name={item.opponent} avatarUrl={item.opponentAvatarUrl ?? null} />
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium">{item.outcome === "win" ? "Vitória" : item.outcome === "loss" ? "Derrota" : "Empate"} <span className="font-normal text-faint">· {item.opponent}</span></span>
+                      <span className="mt-0.5 block text-xs text-faint">
+                        {prettyDate(item.endedAt)} · {item.color === "w" ? "Brancas" : "Pretas"} · {terminationLabel(item.termination)} · {item.plies} lances · {prettyTime(item.initialMs, item.incrementMs)}
+                      </span>
+                    </span>
                   </span>
                   <span className="num flex-none text-xs text-dim">{item.result}</span>
                 </button>
