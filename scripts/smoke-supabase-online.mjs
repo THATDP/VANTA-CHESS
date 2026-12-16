@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
 import { createClient } from "@supabase/supabase-js";
 
 const runId = process.env.GITHUB_RUN_ID;
@@ -51,11 +51,13 @@ function subjectFromToken(token) {
 }
 
 async function createGuest(displayName) {
+  console.log(`Provisioning disposable live guest ${displayName}.`);
   const result = await requestAction(null, "create_guest", { displayName });
   assert.equal(result.identity, "guest");
   assert(result.session?.access_token && result.session?.refresh_token, "Guest creation returned no Auth session.");
   const id = subjectFromToken(result.session.access_token);
   users.push({ id, displayName });
+  console.log(`PASS disposable guest provisioned: ${displayName} (${id}).`);
   return { session: result.session, id };
 }
 
@@ -201,10 +203,30 @@ try {
   console.log(`LIVE_SMOKE_CREATED_GAME_IDS=${JSON.stringify(gameIds)}`);
 }
 
+const finalStatus = failure
+  ? `FAILED: ${failure.message}`
+  : realtimeDelivered ? "PASS: both clients received both Postgres Changes events."
+    : `BLOCKED: Realtime subscriptions=${JSON.stringify(realtimeStatuses)}; the two-client API/polling game itself passed.`;
+if (process.env.GITHUB_STEP_SUMMARY) {
+  const summary = [
+    "## Opt-in live Supabase integration smoke",
+    `- Marker: \`${marker}\``,
+    `- Auth/game status: ${failure ? "failed" : "passed"}`,
+    `- Realtime: ${finalStatus}`,
+    `- Disposable users to clean up: \`${JSON.stringify(users)}\``,
+    `- Test games to clean up: \`${JSON.stringify(gameIds)}\``,
+    "",
+  ].join("\n");
+  await appendFile(process.env.GITHUB_STEP_SUMMARY, summary).catch(() => undefined);
+}
+
 if (failure) {
   console.error(`FAIL live Supabase online smoke: ${failure.message}`);
+  console.error(`::error title=Live Supabase integration smoke::${failure.message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}`);
   process.exitCode = 1;
 } else if (!realtimeDelivered) {
-  console.error("FAIL live Supabase Realtime delivery; the two-client API/polling game itself passed.");
+  const message = "No Postgres Changes event reached both clients; the two-client API/polling game itself passed.";
+  console.error(`FAIL live Supabase Realtime delivery: ${message}`);
+  console.error(`::error title=Live Supabase Realtime delivery::${message}`);
   process.exitCode = 1;
 }
