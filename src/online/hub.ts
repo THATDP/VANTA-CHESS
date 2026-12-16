@@ -350,20 +350,33 @@ function setupChannel(userId: string) {
   }, 60_000);
 }
 
+const presentedNotificationIds = new Set<string>();
+
 function handleIncomingNotification(raw: Partial<OnlineNotification>) {
   if (!raw || typeof raw.id !== "string" || typeof raw.kind !== "string") return;
   const incoming = raw as OnlineNotification;
   const known = snapshot.notifications.some((item) => item.id === incoming.id);
   if (!known) {
-    // The realtime row is partial; refresh the authoritative list and present
-    // the new item exactly once.
+    // The realtime row is partial (no actor profile or derived ids); insert it
+    // so the badge updates immediately, then present the authoritative copy
+    // from the refreshed list exactly once.
     emit({
       notifications: [incoming, ...snapshot.notifications].slice(0, 50),
       unread: snapshot.unread + (incoming.readAt ? 0 : 1),
     });
-    if (liveToast) liveToast(incoming);
   }
-  void refreshNotifications();
+  void refreshNotifications().then(() => {
+    if (presentedNotificationIds.has(incoming.id)) return;
+    const authoritative = snapshot.notifications.find((item) => item.id === incoming.id);
+    if (!authoritative) return;
+    presentedNotificationIds.add(incoming.id);
+    while (presentedNotificationIds.size > 200) {
+      const oldest = presentedNotificationIds.values().next().value;
+      if (oldest === undefined) break;
+      presentedNotificationIds.delete(oldest);
+    }
+    liveToast?.(authoritative);
+  });
 }
 
 async function handleSession(userId: string | null) {
@@ -438,6 +451,7 @@ export function __resetHubForTests() {
   started = false;
   initializedFor = null;
   liveToast = null;
+  presentedNotificationIds.clear();
   snapshot = INITIAL;
   for (const listener of listeners) listener();
 }
