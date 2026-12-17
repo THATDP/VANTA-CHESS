@@ -266,7 +266,7 @@ export function GameReviewPanel({
           )}
 
           {canExport && (
-            <div className="flex gap-1.5">
+            <div className="review-export-actions flex gap-1.5">
               <button type="button" className="btn btn-outline btn-sm flex-1" onClick={() => void copyReport()}>
                 <Icon name="copy" size={14} /> Copiar relatório
               </button>
