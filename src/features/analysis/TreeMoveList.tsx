@@ -4,7 +4,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import type { MoveTree, TreeNode } from "@/analysis/tree";
 import { ROOT } from "@/analysis/tree";
 import { formatMove, type NotationStyle } from "@/core/chess/notation";
-import { QUALITY_SYMBOL, type MoveQuality } from "@/engine/eval";
+import type { MoveQuality } from "@/engine/eval";
 import type { ReviewVerdict } from "@/analysis/gameReview";
 import { VerdictIcon } from "./VerdictIcon";
 
@@ -52,11 +52,7 @@ function Line({
         onClick={() => onSelect(nodeId)}
       >
         {formatMove(m, notation)}
-        {v ? (
-          <VerdictIcon verdict={v} size={12} className="ml-0.5" />
-        ) : (
-          q && QUALITY_SYMBOL[q] && <span className={`q-mark q-${q} ml-0.5`}>{QUALITY_SYMBOL[q]}</span>
-        )}
+        {(v ?? q) && <VerdictIcon verdict={(v ?? q)!} size={14} className="ml-0.5" />}
       </button>,
     );
     force = false;

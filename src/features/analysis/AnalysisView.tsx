@@ -132,7 +132,19 @@ export function AnalysisView() {
   const fen = node.fen;
   const legal = useMemo(() => legalTargets(fen), [fen]);
   const path = useMemo(() => pathTo(tree, node.id), [tree, node.id]);
-  const main = useMemo(() => mainline(tree), [tree]);
+  // mainline inclui a posição inicial; aqui os índices representam apenas lances.
+  const main = useMemo(() => mainline(tree).slice(1), [tree]);
+  const mainSignature = [tree.nodes[ROOT].fen, ...main.map((id) => `${id}:${tree.nodes[id].fen}`)].join("|");
+  const reviewedLine = useRef(mainSignature);
+  useEffect(() => {
+    if (reviewedLine.current === mainSignature) return;
+    reviewedLine.current = mainSignature;
+    reviewSignal.current.cancelled = true;
+    setEvals({});
+    setReview(null);
+    setGameReview(null);
+    setRetryIndex(null);
+  }, [mainSignature]);
   const orientation: Color = flip ? opposite(source.orientation) : source.orientation;
 
   const analysis = useAnalysis(
@@ -279,7 +291,7 @@ export function AnalysisView() {
 
   /* ─────── revisão da partida ─────── */
   const startReview = async () => {
-    if (main.length < 2) return;
+    if (main.length < 1) return;
     const sig = { cancelled: false };
     reviewSignal.current.cancelled = true;
     reviewSignal.current = sig;
@@ -393,8 +405,8 @@ export function AnalysisView() {
     [main, judgements],
   );
 
-  const graphEvals = useMemo(() => main.map((id) => evals[id]?.score ?? null), [main, evals]);
-  const graphCurrent = Math.max(0, main.indexOf(node.id));
+  const graphEvals = useMemo(() => [evals[ROOT]?.score ?? null, ...main.map((id) => evals[id]?.score ?? null)], [main, evals]);
+  const graphCurrent = Math.max(0, main.indexOf(node.id) + 1);
 
   const reviewMoves = useMemo(
     () => main.map((id) => tree.nodes[id].move).filter(Boolean) as import("@/core/chess/types").MoveRecord[],
@@ -788,8 +800,8 @@ export function AnalysisView() {
           <EvalGraph
             evals={graphEvals}
             current={graphCurrent}
-            onSelect={(i) => main[i] !== undefined && goTo(main[i], true)}
-            quality={(i) => quality(main[i])}
+            onSelect={goToPly}
+            quality={(i) => i > 0 ? quality(main[i - 1]) : undefined}
           />
           {reviewed && (
             <>
@@ -852,7 +864,7 @@ export function AnalysisView() {
         <button
           type="button"
           className="btn btn-outline btn-sm"
-          disabled={main.length < 2 || !!review?.running}
+          disabled={main.length < 1 || !!review?.running}
           onClick={() => void startReview()}
           title="Avalia todas as posições da linha principal com o Stockfish"
         >
@@ -881,7 +893,7 @@ export function AnalysisView() {
         <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadText("vanta-analise.pgn", buildPgn(), "application/x-chess-pgn")}>
           <Icon name="download" size={16} /> Baixar
         </button>
-      {!source.savedId && main.length > 1 && (
+      {!source.savedId && main.length > 0 && (
         <button type="button" className="btn btn-outline btn-sm col-span-3 sm:col-span-6" onClick={() => void saveToHistory()}>
           <Icon name="history" size={16} /> Salvar no histórico
         </button>
@@ -986,7 +998,7 @@ export function AnalysisView() {
         deltaText = `${raw > 0 ? "+" : raw < 0 ? "−" : ""}${abs}`;
         deltaTone = Math.abs(raw) < 10 ? "flat" : raw > 0 ? "up" : "down";
       }
-      const verdict = item?.verdict ?? null;
+      const verdict = item?.verdict ?? judgements[id]?.quality ?? null;
       const isNegative =
         verdict === "inaccuracy" || verdict === "mistake" || verdict === "blunder" || verdict === "miss";
       const showBest = !!item && !!item.bestSan && item.bestSan !== item.san && (isNegative || focus === "moves");
@@ -1011,7 +1023,7 @@ export function AnalysisView() {
       if (turningPly === ply) row.turning = true;
     });
     return Array.from(byNo.values());
-  }, [main, tree, reviewByPly, plyEvals, es.evalUnit, focus, gameReview, settings.gameplay.notation]);
+  }, [main, tree, reviewByPly, plyEvals, es.evalUnit, focus, gameReview, settings.gameplay.notation, judgements]);
 
   /* ─────── blocos específicos da Análise Detalhada ─────── */
   const selectedScore = plyEvals[currentPly] ?? null;
@@ -1088,7 +1100,7 @@ export function AnalysisView() {
         <p className="eyebrow">Lances</p>
         {!gameReview && (
           <span className="truncate text-[0.6875rem] text-faint">
-            Execute uma revisão para ver classificações e avaliações
+            Execute uma revisão para classificar todos os lances
           </span>
         )}
       </div>
@@ -1137,7 +1149,7 @@ export function AnalysisView() {
   return (
     <>
       {mode === "detailed" ? (
-        <div className="detail-workspace" data-focus={focus} data-side={settings.interface.panelSide}>
+        <div className="detail-workspace" data-focus={focus} data-side={settings.interface.panelSide} data-eval={es.showEvalBar ? "true" : "false"}>
           <div className="detail-head">{headerBlock}</div>
           <div className="board-col detail-board">
             <div className="board-frame">
