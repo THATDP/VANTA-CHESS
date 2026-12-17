@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
@@ -18,6 +18,7 @@ import { ROOT, mainline, treeFromMoves } from "@/analysis/tree";
 import { START_FEN, applyUci } from "@/core/chess/position";
 import type { MoveRecord } from "@/core/chess/types";
 import { getSettings, loadSettings, resetSettings, setSection, SETTINGS_KEY } from "@/settings/store";
+import * as engineReview from "@/engine/review";
 
 beforeAll(() => {
   class TestPointerEvent extends MouseEvent {
@@ -49,7 +50,7 @@ beforeEach(() => {
   setSection("engine", { autoAnalyze: false });
 });
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const ALL_VERDICTS: ReviewVerdict[] = [
   "brilliant",
@@ -92,6 +93,7 @@ describe("VerdictIcon", () => {
     }
     // Linguagem vetorial: nenhum emoji nos ícones.
     expect(document.body.innerHTML).not.toMatch(/\p{Extended_Pictographic}/u);
+    expect(document.querySelectorAll("svg text")).toHaveLength(0);
   });
 
   it("gives Brilliant a special badge and exposes the reason as tooltip", () => {
@@ -111,6 +113,16 @@ describe("VerdictIcon", () => {
 });
 
 describe("TreeMoveList com classificações", () => {
+  it("shows partial engine classifications on the correct moves without text glyphs", () => {
+    const tree = buildTree(["e2e4", "e7e5", "g1f3"]);
+    const ids = mainline(tree);
+    render(<TreeMoveList tree={tree} current={ids[0]} onSelect={() => undefined} notation="san"
+      quality={(id) => id === ids[1] ? "best" : id === ids[2] ? "blunder" : undefined} />);
+    expect(screen.getByRole("button", { name: /e4/ }).querySelector('[aria-label="Melhor lance"]')).toBeTruthy();
+    expect(screen.getByRole("button", { name: /e5/ }).querySelector('[aria-label="Erro grave"]')).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Nf3/ }).querySelector("svg")).toBeNull();
+  });
+
   it("shows the review icon next to the notation", () => {
     const tree = buildTree(["e2e4", "e7e5", "g1f3"]);
     const ids = mainline(tree);
@@ -287,6 +299,27 @@ describe("Análise Simples × Detalhada", () => {
     fireEvent.click(within(focusGroup).getByRole("radio", { name: "Equilibrado" }));
     expect(container.querySelector(".detail-workspace")?.getAttribute("data-focus")).toBe("balanced");
     expect(JSON.parse(localStorage.getItem(SETTINGS_KEY!)!).settings.analysis.focus).toBe("balanced");
+  });
+
+  it("revisa todos os lances sem contar a posição inicial e sincroniza os ícones nos dois modos", async () => {
+    const evaluate = vi.spyOn(engineReview, "evaluatePosition").mockResolvedValue({ score: { type: "cp", value: 0 }, best: null, depth: 12, lines: [] });
+    const { container } = renderView();
+    fireEvent.click(screen.getByRole("radio", { name: "Detalhada" }));
+    fireEvent.click(screen.getByRole("button", { name: "Importar" }));
+    fireEvent.change(screen.getByLabelText("Texto PGN ou FEN"), { target: { value: "1. e4 e5 2. Nf3 Nc6" } });
+    fireEvent.click(screen.getByRole("button", { name: "Carregar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Revisar" }));
+    await waitFor(() => expect(container.querySelectorAll(".dt-cell .verdict-icon")).toHaveLength(4));
+    expect(evaluate).toHaveBeenCalledTimes(5);
+    const cells = [...container.querySelectorAll<HTMLButtonElement>(".dt-cell")];
+    expect(cells.map((cell) => cell.querySelector(".dt-san")?.textContent)).toEqual(["e4", "e5", "Nf3", "Nc6"]);
+    for (const cell of cells) expect(cell.querySelector('[aria-label="Teoria"]')).toBeTruthy();
+    fireEvent.click(cells[0]);
+    expect(cells[0].getAttribute("aria-current")).toBe("true");
+    fireEvent.click(cells[3]);
+    expect(cells[3].getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "Simples" }));
+    expect(container.querySelectorAll(".moves-inline .mv .verdict-icon")).toHaveLength(4);
   });
 
   it("move a tabela detalhada em sincronia com o estado da análise", () => {

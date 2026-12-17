@@ -13,8 +13,7 @@ interface Props {
 /**
  * Ícone vetorial próprio de cada classificação do Game Review.
  * Linguagem única: traço arredondado, caixa 16×16, `currentColor`,
- * sem emojis — exceto os glifos tipográficos ?! / ? / ?? / ! / !!,
- * desenhados como texto com o peso da interface.
+ * com símbolos desenhados em SVG, sem fontes ou emojis.
  */
 function glyph(verdict: ReviewVerdict): ReactNode {
   switch (verdict) {
@@ -29,18 +28,14 @@ function glyph(verdict: ReviewVerdict): ReactNode {
             stroke="currentColor"
             strokeWidth={1.1}
           />
-          <text x="8" y="11.3" textAnchor="middle" fontSize="9" fontWeight="800" fill="currentColor" stroke="none">
-            !!
-          </text>
+          <path d="M6.2 4.7v3.8m3.6-3.8v3.8M6.2 11h.01m3.59 0h.01" strokeWidth="1.7" />
         </>
       );
     case "great":
       return (
         <>
           <circle cx="8" cy="8" r="6.4" fill="currentColor" fillOpacity={0.14} stroke="currentColor" strokeWidth={1.1} />
-          <text x="8" y="11.5" textAnchor="middle" fontSize="10" fontWeight="800" fill="currentColor" stroke="none">
-            !
-          </text>
+          <path d="M8 4.2v4.6m0 2.6h.01" strokeWidth="1.8" />
         </>
       );
     case "best":
@@ -75,15 +70,17 @@ function glyph(verdict: ReviewVerdict): ReactNode {
       );
     case "inaccuracy":
       return (
-        <text x="8" y="11.5" textAnchor="middle" fontSize="10" fontWeight="800" fill="currentColor" stroke="none">
-          ?!
-        </text>
+        <>
+          <circle cx="8" cy="8" r="6.4" fill="currentColor" fillOpacity={0.12} strokeWidth="1.1" />
+          <path d="M3.8 5.7c0-1.9 3.7-1.9 3.7.1 0 1.3-1.7 1.4-1.7 3M5.8 11h.01M10.6 4.8v4M10.6 11h.01" strokeWidth="1.4" />
+        </>
       );
     case "mistake":
       return (
-        <text x="8" y="12" textAnchor="middle" fontSize="11.5" fontWeight="800" fill="currentColor" stroke="none">
-          ?
-        </text>
+        <>
+          <circle cx="8" cy="8" r="6.4" fill="currentColor" fillOpacity={0.12} strokeWidth="1.1" />
+          <path d="M5.6 5.9c0-2.8 4.8-2.8 4.8 0 0 1.8-2.4 1.8-2.4 3.5M8 11.5h.01" strokeWidth="1.6" />
+        </>
       );
     case "miss":
       return (
@@ -94,9 +91,10 @@ function glyph(verdict: ReviewVerdict): ReactNode {
       );
     case "blunder":
       return (
-        <text x="8" y="11.5" textAnchor="middle" fontSize="10" fontWeight="800" fill="currentColor" stroke="none">
-          ??
-        </text>
+        <>
+          <path d="M8 1.2 15 13.7H1Z" fill="currentColor" fillOpacity={0.16} strokeWidth="1.1" />
+          <path d="M5.1 6.3c0-1.6 2.6-1.6 2.6 0 0 1.1-1.3 1.1-1.3 2.3m0 2h.01M8.6 6.3c0-1.6 2.6-1.6 2.6 0 0 1.1-1.3 1.1-1.3 2.3m0 2h.01" strokeWidth="1.25" />
+        </>
       );
   }
 }
