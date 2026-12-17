@@ -183,10 +183,15 @@ try {
   await page.setViewport({ width: 1280, height: 900 });
   const consoleErrors = [];
   const pageErrors = [];
+  const loadFailures = [];
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
   });
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("requestfailed", (request) => loadFailures.push(`${request.method()} ${request.url()}: ${request.failure()?.errorText ?? "unknown error"}`));
+  page.on("response", (response) => {
+    if (response.status() >= 400) loadFailures.push(`${response.status()} ${response.url()}`);
+  });
   await page.goto(site("/play/"), { waitUntil: "networkidle2", timeout: 45_000 });
   assert.match(await page.title(), /Jogar/i, "play page title");
 
@@ -201,7 +206,31 @@ try {
     assert(ok, `button not found: ${text}`);
   };
 
-  await clickText(page, "Começar partida");
+  const startText = "Começar partida";
+  const startTimeoutMs = 20_000;
+  let startButton;
+  try {
+    startButton = await page.waitForFunction((wanted) => {
+      const normalize = (value) => value.replace(/\s+/g, " ").trim();
+      return [...document.querySelectorAll("button")].find((button) => {
+        if (!normalize(button.textContent).includes(wanted) || button.matches(":disabled") || button.getAttribute("aria-disabled") === "true") return false;
+        if (!button.getClientRects().length) return false;
+        for (let element = button; element; element = element.parentElement) {
+          const style = getComputedStyle(element);
+          if (style.visibility !== "visible" || style.display === "none" || Number(style.opacity) === 0) return false;
+        }
+        return true;
+      });
+    }, { timeout: startTimeoutMs }, startText);
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error;
+    throw new Error(`Timed out waiting for visible, enabled button ${JSON.stringify(startText)} after ${startTimeoutMs} ms\n` +
+      `URL: ${page.url()}\nTitle: ${await page.title().catch(() => "<unavailable>")}\n` +
+      `Console errors: ${JSON.stringify(consoleErrors)}\nPage errors: ${JSON.stringify(pageErrors)}\n` +
+      `Request/load failures: ${JSON.stringify(loadFailures)}`, { cause: error });
+  }
+  await startButton.evaluate((button) => button.click());
+  await startButton.dispose();
   await page.waitForSelector(".board .piece", { timeout: 20_000 });
   assert.equal(await page.evaluate(() => document.querySelectorAll(".board .piece").length), 32, "initial 32 pieces");
 
