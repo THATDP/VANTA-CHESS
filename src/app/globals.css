@@ -1766,6 +1766,8 @@ input[type="range"].slider::-moz-range-thumb {
   margin-inline: auto;
   padding: 0.75rem 1rem 1rem;
 }
+/* Avisos sem ações não devem interceptar a navegação sob eles. */
+body:has(.detail-workspace) .toast { pointer-events: none; }
 .detail-workspace[data-eval="true"] {
   --eval-w: 1.5rem;
   --detail-gap: 0.5rem;
@@ -1786,6 +1788,16 @@ input[type="range"].slider::-moz-range-thumb {
   flex-direction: column;
   gap: 0.75rem;
   min-height: 0;
+}
+/* O painel lateral pode ser estreito mesmo em uma tela larga. */
+.detail-side .landscape-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr));
+}
+.detail-side .landscape-grid > .col-span-3 {
+  grid-column: 1 / -1;
+}
+.detail-side .review-export-actions {
+  flex-wrap: wrap;
 }
 .detail-graph {
   display: flex;
@@ -1922,6 +1934,7 @@ input[type="range"].slider::-moz-range-thumb {
 }
 .dt-line1 {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
   min-width: 0;
@@ -1939,6 +1952,7 @@ input[type="range"].slider::-moz-range-thumb {
 }
 .dt-line2 {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 0.45rem;
   min-width: 0;
@@ -2064,12 +2078,12 @@ input[type="range"].slider::-moz-range-thumb {
     grid-template-columns: minmax(13rem, 0.9fr) minmax(0, 1.95fr) minmax(13rem, 14.5rem);
   }
   .detail-workspace[data-focus="board"] {
-    grid-template-columns: minmax(16rem, 2.2fr) minmax(0, 0.85fr) minmax(13.5rem, 15rem);
+    grid-template-columns: minmax(16rem, 2.2fr) minmax(15rem, 0.85fr) minmax(13.5rem, 15rem);
   }
   .detail-workspace[data-side="left"] { grid-template-columns: minmax(15rem, 16.5rem) minmax(0, 1.3fr) minmax(15rem, 1.2fr); }
   .detail-workspace[data-side="left"][data-focus="graph"] { grid-template-columns: minmax(14rem, 15rem) minmax(0, 1.7fr) minmax(14rem, 1fr); }
   .detail-workspace[data-side="left"][data-focus="moves"] { grid-template-columns: minmax(13rem, 14.5rem) minmax(0, 1.95fr) minmax(13rem, 0.9fr); }
-  .detail-workspace[data-side="left"][data-focus="board"] { grid-template-columns: minmax(13.5rem, 15rem) minmax(0, 0.85fr) minmax(16rem, 2.2fr); }
+  .detail-workspace[data-side="left"][data-focus="board"] { grid-template-columns: minmax(13.5rem, 15rem) minmax(15rem, 0.85fr) minmax(16rem, 2.2fr); }
   .detail-workspace[data-focus="balanced"] .detail-graph {
     flex: 0 0 34%;
   }
