@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildRetryPrompts,
   findOpening,
+  graphQuality,
   judgeRetry,
   materialDelta,
   reviewGame,
@@ -284,5 +285,82 @@ describe("game review classification", () => {
     expect(judgeRetry("d2d4", prompt, cp(-15)).ok).toBe(true);
     expect(judgeRetry("a2a3", prompt, cp(-300)).ok).toBe(false);
     expect(judgeRetry("e2e4", { ...prompt, bestUci: null }).ok).toBe(false);
+  });
+});
+
+describe("excellent and miss verdicts", () => {
+  const startFen = "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 1";
+
+  it("labels a near-best alternative as excellent when it is not the engine's first choice", () => {
+    const moves = movesFrom(startFen, ["f3g5", "d7d5"]);
+    expect(findOpening(moves).plies).toBe(0);
+    const values = [
+      { score: cp(200), best: "c4b5" }, // best is Bb5; White plays Ng5 instead
+      { score: cp(198), best: "c4b5" }, // essentially equal → loss below 1
+      { score: cp(196), best: null },
+    ];
+    const review = reviewGame({ moves, evals: evals(values), startFen });
+    expect(review.moves[0].verdict).toBe("excellent");
+    expect(review.moves[0].loss).toBeLessThan(1);
+    expect(review.white.excellent).toBe(1);
+    expect(verdictLabel("excellent")).toBe("Excelente");
+    // Without hints the same move stays a plain engine-best move.
+    const plain = reviewGame({ moves, evals: evals(values), startFen, hints: false });
+    expect(plain.moves[0].verdict).toBe("best");
+  });
+
+  it("flags a missed forced win only when the mate is actually gone", () => {
+    const moves = movesFrom(startFen, ["f3g5", "d7d5"]);
+    const missed = reviewGame({
+      moves,
+      startFen,
+      evals: evals([
+        { score: mate(3), best: "c4f7" }, // White had mate in 3 …
+        { score: cp(800), best: null }, // … Ng5 is not the mate and no mate remains
+        { score: cp(790), best: null },
+      ]),
+    });
+    expect(missed.moves[0].verdict).toBe("miss");
+    expect(missed.moves[0].loss).toBeLessThan(5);
+    expect(verdictLabel("miss")).toBe("Oportunidade perdida");
+    expect(missed.white.miss).toBe(1);
+    expect(missed.moves[0].coach).toMatch(/vitória estava ao alcance/);
+
+    // Same try, but the forced mate survives the move → not a miss.
+    const kept = reviewGame({
+      moves,
+      startFen,
+      evals: evals([
+        { score: mate(3), best: "c4f7" },
+        { score: mate(2), best: "c4f7" },
+        { score: mate(1), best: null },
+      ]),
+    });
+    expect(kept.moves[0].verdict).not.toBe("miss");
+
+    // A blunder is never relabelled as a miss.
+    const blundered = reviewGame({
+      moves,
+      startFen,
+      evals: evals([
+        { score: mate(3), best: "c4f7" },
+        { score: cp(-200), best: null },
+        { score: cp(-250), best: null },
+      ]),
+    });
+    expect(blundered.moves[0].verdict).toBe("blunder");
+  });
+
+  it("maps every verdict onto the graph quality scale", () => {
+    expect(graphQuality("brilliant")).toBe("best");
+    expect(graphQuality("great")).toBe("best");
+    expect(graphQuality("best")).toBe("best");
+    expect(graphQuality("excellent")).toBe("best");
+    expect(graphQuality("good")).toBe("good");
+    expect(graphQuality("book")).toBe("good");
+    expect(graphQuality("inaccuracy")).toBe("inaccuracy");
+    expect(graphQuality("mistake")).toBe("mistake");
+    expect(graphQuality("miss")).toBe("mistake");
+    expect(graphQuality("blunder")).toBe("blunder");
   });
 });

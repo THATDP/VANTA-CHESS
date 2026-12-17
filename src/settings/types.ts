@@ -3,6 +3,11 @@ import type { EvalUnit } from "@/engine/eval";
 
 export type ThemeId = "dark" | "light" | "amoled" | "custom";
 
+/** Tipo de experiência na rota de análise. */
+export type AnalysisMode = "simple" | "detailed";
+/** Modo de foco da Análise Detalhada. */
+export type AnalysisFocus = "balanced" | "graph" | "moves" | "board";
+
 export type ShortcutAction =
   | "flip"
   | "newGame"
@@ -78,6 +83,10 @@ export interface Settings {
     showEngineLines: boolean;
     autoAnalyze: boolean;
     reviewDepth: number;
+  };
+  analysis: {
+    mode: AnalysisMode;
+    focus: AnalysisFocus;
   };
   interface: {
     showMoveList: boolean;

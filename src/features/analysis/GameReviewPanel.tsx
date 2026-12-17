@@ -6,49 +6,29 @@ import { uciLineToSan } from "@/core/chess/position";
 import type { MoveRecord } from "@/core/chess/types";
 import { formatMove } from "@/core/chess/notation";
 import { EvalGraph } from "@/components/game/EvalGraph";
-import type { MoveQuality } from "@/engine/eval";
 import {
   buildRetryPrompts,
+  graphQuality,
   verdictLabel,
   type GameReview,
   type ReviewMove,
   type ReviewVerdict,
 } from "@/analysis/gameReview";
 import type { RetryPrompt } from "@/analysis/gameReview";
+import { VerdictIcon } from "./VerdictIcon";
 import { useSettings } from "@/settings/store";
 
 const VERDICT_CLASS: Record<ReviewVerdict, string> = {
   brilliant: "q-brilliant",
   great: "q-great",
   best: "q-best",
+  excellent: "q-excellent",
   good: "q-good",
   book: "q-book",
   inaccuracy: "q-inaccuracy",
   mistake: "q-mistake",
+  miss: "q-miss",
   blunder: "q-blunder",
-};
-
-const VERDICT_ICON: Record<ReviewVerdict, string> = {
-  brilliant: "!!",
-  great: "!",
-  best: "★",
-  good: "✓",
-  book: "📖",
-  inaccuracy: "?!",
-  mistake: "?",
-  blunder: "??",
-};
-
-/** Maps a review verdict on a quality scale for the EvalGraph dots. */
-const GRAPH_QUALITY: Record<ReviewVerdict, MoveQuality> = {
-  brilliant: "best",
-  great: "best",
-  best: "best",
-  good: "good",
-  book: "good",
-  inaccuracy: "inaccuracy",
-  mistake: "mistake",
-  blunder: "blunder",
 };
 
 export function verdictTone(verdict: ReviewVerdict): string {
@@ -56,9 +36,11 @@ export function verdictTone(verdict: ReviewVerdict): string {
     case "brilliant": return "text-[#66d9c8]";
     case "great": return "text-accent";
     case "best": return "text-ok";
+    case "excellent": return "text-ok";
     case "book": return "text-dim";
     case "inaccuracy": return "text-[#e0b050]";
     case "mistake": return "text-[#e58b45]";
+    case "miss": return "text-[#d96a95]";
     case "blunder": return "text-danger";
     default: return "text-ink";
   }
@@ -236,7 +218,7 @@ export function GameReviewPanel({
               onSelect={(ply) => onGoToPly(ply)}
               quality={(ply) => {
                 const move = ply > 0 ? review.moves[ply - 1] : undefined;
-                return move ? GRAPH_QUALITY[move.verdict] : undefined;
+                return move ? graphQuality(move.verdict) : undefined;
               }}
             />
             <p className="mt-1 text-[0.6875rem] text-faint">Clique no gráfico para ir ao lance. Pontos coloridos indicam veredictos.</p>
@@ -257,9 +239,11 @@ export function GameReviewPanel({
                   <div className="mt-2 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[0.6875rem]">
                     <span className="text-dim">Brilhantes</span><span className="num text-right">{stats.brilliant}</span>
                     <span className="text-dim">Ótimos</span><span className="num text-right">{stats.great}</span>
+                    <span className="text-dim">Excelentes</span><span className="num text-right">{stats.excellent}</span>
                     <span className="text-dim">Teoria</span><span className="num text-right">{stats.book}</span>
                     <span className="text-dim">Erros</span><span className="num text-right">{errorTotal(side)}</span>
                     <span className="text-dim">Erros graves</span><span className="num text-right">{stats.blunder}</span>
+                    <span className="text-dim">Oportunidades perdidas</span><span className="num text-right">{stats.miss}</span>
                   </div>
                 </div>
               );
@@ -347,7 +331,7 @@ export function GameReviewPanel({
                       {Math.ceil(prompt.ply / 2)}{prompt.color === "w" ? "." : "…"}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">{formatMove(moves[prompt.ply - 1], settings.gameplay.notation)} <span className={`text-xs ${verdictTone(item.verdict)}`}>{VERDICT_ICON[item.verdict]} {verdictLabel(item.verdict)}</span></span>
+                      <span className="block truncate text-sm font-medium">{formatMove(moves[prompt.ply - 1], settings.gameplay.notation)} <span className={`inline-flex items-center gap-1 text-xs ${verdictTone(item.verdict)}`}><VerdictIcon verdict={item.verdict} size={12} />{verdictLabel(item.verdict)}</span></span>
                       <span className="block truncate text-[0.6875rem] text-faint">{item.coach ?? prompt.instruction}</span>
                     </span>
                     <button type="button" className="btn btn-primary btn-sm flex-none" onClick={() => onStartRetry(prompt)}>
@@ -396,7 +380,10 @@ function MoveRow({
       >
         <span className="num w-8 flex-none text-faint">{Math.ceil(move.ply / 2)}{move.color === "w" ? "." : "…"}</span>
         <span className="w-14 flex-none font-medium">{move.san}</span>
-        <span className={`flex-none ${verdictTone(move.verdict)}`}>{VERDICT_ICON[move.verdict]} {verdictLabel(move.verdict)}</span>
+        <span className={`flex max-w-[60%] flex-none items-center gap-1 ${verdictTone(move.verdict)}`}>
+          <VerdictIcon verdict={move.verdict} size={13} reason={move.coach ?? undefined} />
+          <span className="truncate">{verdictLabel(move.verdict)}</span>
+        </span>
         <span className="num ml-auto flex-none text-faint">{move.accuracy.toFixed(0)}%</span>
       </button>
       {open && (
