@@ -10,11 +10,17 @@ export function EvalGraph({
   current,
   onSelect,
   quality,
+  special,
+  fill,
 }: {
   evals: (Score | null)[];
   current: number;
   onSelect: (ply: number) => void;
   quality?: (ply: number) => MoveQuality | undefined;
+  /** Marcadores próprios de Brilliant/Great (Análise Detalhada). */
+  special?: (ply: number) => "brilliant" | "great" | undefined;
+  /** Ocupa a altura do container pai (gráfico ampliado). */
+  fill?: boolean;
 }) {
   const ref = useRef<SVGSVGElement>(null);
   const n = Math.max(1, evals.length - 1);
@@ -37,7 +43,7 @@ export function EvalGraph({
       ref={ref}
       viewBox={`0 0 ${W} ${H}`}
       preserveAspectRatio="none"
-      className="h-[4.5rem] w-full cursor-pointer rounded-lg bg-[#1c1c1c]"
+      className={`${fill ? "h-full min-h-[4.5rem] w-full" : "h-[4.5rem] w-full"} cursor-pointer rounded-lg bg-[#1c1c1c]`}
       onPointerDown={(e) => pick(e.clientX)}
       onPointerMove={(e) => e.buttons === 1 && pick(e.clientX)}
       role="img"
@@ -56,6 +62,38 @@ export function EvalGraph({
               cy={y(s)}
               r={q === "blunder" ? 3 : 2.2}
               fill={q === "blunder" ? "#ee6a5f" : q === "mistake" ? "#e8914a" : "#e6c15a"}
+              stroke="#111"
+              strokeWidth={0.8}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })}
+      {special &&
+        evals.map((s, i) => {
+          const sp = i > 0 ? special(i) : undefined;
+          if (!s || !sp) return null;
+          if (sp === "brilliant")
+            return (
+              <rect
+                key={`s${i}`}
+                x={x(i) - 3}
+                y={y(s) - 3}
+                width={6}
+                height={6}
+                transform={`rotate(45 ${x(i).toFixed(1)} ${y(s).toFixed(1)})`}
+                fill="#66d9c8"
+                stroke="#111"
+                strokeWidth={0.8}
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          return (
+            <circle
+              key={`s${i}`}
+              cx={x(i)}
+              cy={y(s)}
+              r={2.6}
+              fill="#d4a24c"
               stroke="#111"
               strokeWidth={0.8}
               vectorEffect="non-scaling-stroke"

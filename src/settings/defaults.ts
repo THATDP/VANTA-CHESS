@@ -75,6 +75,10 @@ export const DEFAULT_SETTINGS: Settings = {
     autoAnalyze: true,
     reviewDepth: 12,
   },
+  analysis: {
+    mode: "simple",
+    focus: "balanced",
+  },
   interface: {
     showMoveList: true,
     showCaptured: true,

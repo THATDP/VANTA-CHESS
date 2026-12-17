@@ -1,6 +1,6 @@
 import { parseBoard, START_FEN } from "@/core/chess/position";
 import type { Color, GameResult, MoveRecord } from "@/core/chess/types";
-import { judgeMove, moveAccuracy, winPercent, type MoveJudgement } from "@/engine/eval";
+import { judgeMove, moveAccuracy, winPercent, type MoveJudgement, type MoveQuality } from "@/engine/eval";
 import type { Score } from "@/engine/uci";
 import { OPENING_BOOK, type OpeningEntry } from "./openings";
 
@@ -8,10 +8,12 @@ export type ReviewVerdict =
   | "brilliant"
   | "great"
   | "best"
+  | "excellent"
   | "good"
   | "book"
   | "inaccuracy"
   | "mistake"
+  | "miss"
   | "blunder";
 
 export interface ReviewMove {
@@ -45,10 +47,12 @@ export interface ReviewStats {
   brilliant: number;
   great: number;
   best: number;
+  excellent: number;
   good: number;
   book: number;
   inaccuracy: number;
   mistake: number;
+  miss: number;
   blunder: number;
 }
 
@@ -103,10 +107,12 @@ const VERDICT_LABEL: Record<ReviewVerdict, string> = {
   brilliant: "Brilhante",
   great: "Ótimo lance",
   best: "Melhor lance",
+  excellent: "Excelente",
   good: "Bom",
   book: "Teoria",
   inaccuracy: "Imprecisão",
   mistake: "Erro",
+  miss: "Oportunidade perdida",
   blunder: "Erro grave",
 };
 
@@ -114,11 +120,33 @@ export function verdictLabel(verdict: ReviewVerdict): string {
   return VERDICT_LABEL[verdict];
 }
 
+/** Maps a review verdict onto the live-engine quality scale (graphs/dots). */
+export function graphQuality(verdict: ReviewVerdict): MoveQuality {
+  switch (verdict) {
+    case "brilliant":
+    case "great":
+    case "best":
+    case "excellent":
+      return "best";
+    case "inaccuracy":
+      return "inaccuracy";
+    case "mistake":
+    case "miss":
+      return "mistake";
+    case "blunder":
+      return "blunder";
+    default:
+      return "good";
+  }
+}
+
 const COACH_NOTES: Record<string, string> = {
   brilliant: "Sacrifício sólido: o material entregue é compensado pela iniciativa e pela avaliação.",
   great: "Único lance que mantém a vantagem. Uma alternativa natural perderia quase tudo.",
+  excellent: "Alternativa de altíssimo nível: praticamente tão boa quanto o lance preferido do motor.",
   inaccuracy: "O lance natural era outro; a pequena perda pode virar pressão com o tempo.",
   mistake: "Isso entrega vantagem clara. Compare com o lance sugerido antes de seguir.",
+  miss: "A vitória estava ao alcance e o melhor lance não foi jogado.",
   blunder: "Perda decisiva de avaliação: verifique táticas forçadas do oponente.",
 };
 
@@ -194,7 +222,7 @@ function countMaterialUnits(moves: readonly MoveRecord[], ply: number): number {
 }
 
 function emptyStats(): ReviewStats {
-  return { accuracy: 0, moves: 0, brilliant: 0, great: 0, best: 0, good: 0, book: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
+  return { accuracy: 0, moves: 0, brilliant: 0, great: 0, best: 0, excellent: 0, good: 0, book: 0, inaccuracy: 0, mistake: 0, miss: 0, blunder: 0 };
 }
 
 /**
@@ -219,6 +247,11 @@ function specialVerdict(
   if (winBefore <= 35 && winAfter >= 60 && bestMovePlayed) return "brilliant";
   if (winBefore <= 35 && winAfter >= 55 && loss < 1) return "great";
   return null;
+}
+
+/** True when the score is a forced mate in favour of `color`. */
+function mateFor(score: Score | null, color: Color): boolean {
+  return score !== null && score.type === "mate" && (color === "w" ? score.value > 0 : score.value < 0);
 }
 
 export function reviewGame(input: ReviewInput): GameReview {
@@ -262,10 +295,26 @@ export function reviewGame(input: ReviewInput): GameReview {
       && materialFor(fenBefore, move.color) - materialFor(fenAfterReply, move.color) >= 2;
 
     let verdict: ReviewVerdict;
+    // Missed win: the engine had a forced mate for the mover and the played
+    // move — not the engine's first choice — no longer keeps it. Real errors
+    // and the mating move itself take precedence, so a blunder is never
+    // relabelled and a sacrifice alone never becomes a "miss".
+    const missedWin =
+      hints &&
+      before.best !== null &&
+      after !== null &&
+      !bestMovePlayed &&
+      mateFor(before.score, move.color) &&
+      !mateFor(after.score, move.color);
     if (move.checkmate) {
       // A mating move always closes the game: never label it as a blunder.
       verdict = "best";
-    } else if (judgement.quality === "mistake" || judgement.quality === "blunder" || judgement.quality === "inaccuracy") {
+    } else if (judgement.quality === "mistake" || judgement.quality === "blunder") {
+      // A real error is never relabelled — not even as a missed win.
+      verdict = judgement.quality;
+    } else if (missedWin) {
+      verdict = "miss";
+    } else if (judgement.quality === "inaccuracy") {
       // Theory never hides a real error: named lines can contain mistakes.
       verdict = judgement.quality;
     } else if (ply <= theoryPlies) {
@@ -275,6 +324,8 @@ export function reviewGame(input: ReviewInput): GameReview {
       if (hints) {
         const special = specialVerdict(loss, bestMovePlayed, sacrifice, moverWinBefore, moverWinAfter);
         if (special) verdict = special;
+        // A near-best alternative that is not the engine's first choice.
+        else if (verdict === "best" && before.best !== null && !bestMovePlayed) verdict = "excellent";
       }
     }
 

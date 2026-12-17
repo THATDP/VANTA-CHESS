@@ -24,7 +24,7 @@ import { EvalGraph } from "@/components/game/EvalGraph";
 import { Workspace } from "@/components/layout/Workspace";
 import { useUi } from "@/components/providers/AppProviders";
 import { Modal, Switch } from "@/components/ui/controls";
-import { Icon } from "@/components/ui/Icon";
+import { Icon, type IconName } from "@/components/ui/Icon";
 import { formatMove } from "@/core/chess/notation";
 import { pgnDate, parsePgn, type PgnHeaders } from "@/core/chess/pgn";
 import {
@@ -47,14 +47,25 @@ import {
   type MoveJudgement,
 } from "@/engine/eval";
 import { evaluatePosition, getCachedEval, terminalScore, type PositionEval } from "@/engine/review";
-import { reviewGame, buildRetryPrompts, type GameReview, type RetryPrompt } from "@/analysis/gameReview";
+import {
+  reviewGame,
+  buildRetryPrompts,
+  graphQuality,
+  verdictLabel,
+  type GameReview,
+  type RetryPrompt,
+  type ReviewMove,
+  type ReviewVerdict,
+} from "@/analysis/gameReview";
 import { GameReviewPanel } from "./GameReviewPanel";
 import { RetryTrainer } from "./RetryTrainer";
+import { DetailedMoveTable, type DetailCell, type DetailRow } from "./DetailedMoveTable";
 import type { Score } from "@/engine/uci";
 import { outcomeOfFen } from "@/core/chess/position";
 import { useAnalysis, useEngineSnapshot } from "@/hooks/useAnalysis";
 import { useNavKeys, useShortcut } from "@/hooks/useShortcuts";
-import { useSettings } from "@/settings/store";
+import { setSection, useSettings } from "@/settings/store";
+import type { AnalysisFocus, AnalysisMode } from "@/settings/types";
 import { gameRepository, storedFromParsed, type StoredGame } from "@/storage/games";
 import { copyText, downloadText, pickFile } from "@/utils/files";
 import { takeHandoff } from "@/utils/handoff";
@@ -77,6 +88,13 @@ const FREE_SOURCE: Source = {
   orientation: "w",
 };
 
+const FOCUS_OPTIONS: { id: AnalysisFocus; label: string; icon: IconName; hint: string }[] = [
+  { id: "balanced", label: "Equilibrado", icon: "sidebar", hint: "Tabuleiro, gráfico, tabela e motor em distribuição equilibrada" },
+  { id: "graph", label: "Gráfico", icon: "analysis", hint: "Gráfico ampliado, momentos críticos em destaque e navegação por clique" },
+  { id: "moves", label: "Lances", icon: "list", hint: "Tabela expandida com classificações, avaliações e diferenças" },
+  { id: "board", label: "Tabuleiro", icon: "board", hint: "Tabuleiro maior com variações e linhas do motor em destaque" },
+];
+
 function looksLikeFen(t: string): boolean {
   const s = t.trim();
   return !s.includes("[") && s.split("/").length === 8 && s.split(/\s+/).length >= 2;
@@ -88,6 +106,11 @@ export function AnalysisView() {
   const params = useSearchParams();
   const engineSnap = useEngineSnapshot();
   const es = settings.engine;
+  // Preferências persistidas: tipo de análise e modo de foco (infra de settings).
+  const mode: AnalysisMode = settings.analysis.mode;
+  const focus: AnalysisFocus = settings.analysis.focus;
+  const setMode = (next: AnalysisMode) => setSection("analysis", { mode: next });
+  const setFocus = (next: AnalysisFocus) => setSection("analysis", { focus: next });
 
   const [tree, setTree] = useState<MoveTree>(() => createTree());
   const [nodeId, setNodeId] = useState(ROOT);
@@ -394,6 +417,22 @@ export function AnalysisView() {
     [goTo, main],
   );
 
+  // Classificações do Game Review indexadas por ply e por nó da linha principal.
+  const reviewByPly = useMemo(() => {
+    const map = new Map<number, ReviewMove>();
+    if (gameReview) for (const item of gameReview.moves) map.set(item.ply, item);
+    return map;
+  }, [gameReview]);
+  const verdictById = useMemo(() => {
+    const map: Record<number, ReviewVerdict> = {};
+    for (const item of reviewByPly.values()) {
+      const id = main[item.ply - 1];
+      if (id !== undefined) map[id] = item.verdict;
+    }
+    return map;
+  }, [reviewByPly, main]);
+  const verdictFor = useCallback((id: number) => verdictById[id], [verdictById]);
+
   /* ─────── anotação do lance atual ─────── */
   const myJudgement = judgements[node.id];
   const parentJudgement = node.parent !== null ? judgements[node.parent] : undefined;
@@ -504,8 +543,9 @@ export function AnalysisView() {
   const engineError = analysis.error ?? (engineSnap.status === "error" ? engineSnap.error : null);
   const searching = engineOn && !analysis.done && !analysis.terminal && !engineError;
 
-  const panel = (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 px-3 pb-4 pt-2 landscape-panel">
+  /* ─────── blocos reutilizados pelos dois modos de análise ─────── */
+  const headerBlock = (
+    <>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="eyebrow">Análise</p>
@@ -513,13 +553,43 @@ export function AnalysisView() {
         </div>
         <EngineStatusChip snapshot={engineSnap} searching={searching} />
       </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <div className="seg" role="radiogroup" aria-label="Tipo de análise">
+          <button type="button" role="radio" aria-checked={mode === "simple"} onClick={() => setMode("simple")}>
+            Simples
+          </button>
+          <button type="button" role="radio" aria-checked={mode === "detailed"} onClick={() => setMode("detailed")}>
+            Detalhada
+          </button>
+        </div>
+        {mode === "detailed" && (
+          <div className="seg seg-icons" role="radiogroup" aria-label="Modo de foco">
+            {FOCUS_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={focus === option.id}
+                aria-label={option.label}
+                title={option.hint}
+                onClick={() => setFocus(option.id)}
+              >
+                <Icon name={option.icon} size={14} />
+                <span className="seg-label">{option.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
 
-      {/* Motor */}
-      <section className="rounded-2xl bg-raised p-3" aria-label="Motor Stockfish">
+  const engineBlock = (
+    <section className="detail-engine rounded-2xl bg-raised p-3" aria-label="Motor Stockfish">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-baseline gap-2">
-              <span className="num text-[1.75rem] font-semibold leading-none">
+              <span className="engine-score num text-[1.75rem] font-semibold leading-none">
                 {currentScore ? formatScore(currentScore, es.evalUnit) : "—"}
               </span>
               {topLine && !terminalOutcome && (
@@ -565,7 +635,7 @@ export function AnalysisView() {
           </div>
         )}
         {es.showEngineLines && analysis.lines.length > 0 && (
-          <div className="mt-2">
+          <div className="engine-lines mt-2">
             <EngineLines fen={fen} lines={analysis.lines} unit={es.evalUnit} onPlay={playUci} />
           </div>
         )}
@@ -607,19 +677,21 @@ export function AnalysisView() {
             )}
           </div>
         )}
-      </section>
+    </section>
+  );
 
-      {/* Lances */}
-      <section className="flex min-h-[9rem] flex-1 flex-col rounded-2xl bg-raised" aria-label="Lances">
-        <div className="min-h-0 flex-1" style={{ minHeight: "9rem" }}>
-          <TreeMoveList
-            tree={tree}
-            current={node.id}
-            onSelect={goTo}
-            notation={settings.gameplay.notation}
-            quality={quality}
-          />
-        </div>
+  const movesBlock = (
+    <section className="flex min-h-[9rem] flex-1 flex-col rounded-2xl bg-raised" aria-label="Lances">
+      <div className="min-h-0 flex-1" style={{ minHeight: "9rem" }}>
+        <TreeMoveList
+          tree={tree}
+          current={node.id}
+          onSelect={goTo}
+          notation={settings.gameplay.notation}
+          quality={quality}
+          verdict={verdictFor}
+        />
+      </div>
         {(isVariation || canDelete) && node.move && (
           <div className="flex items-center gap-1.5 border-t border-line px-2 py-1.5 text-xs text-dim">
             <Icon name="branch" size={14} />
@@ -642,10 +714,11 @@ export function AnalysisView() {
             </button>
           </div>
         )}
-      </section>
+    </section>
+  );
 
-      {/* navegação */}
-      <div className="flex items-center justify-between gap-1">
+  const navBlock = (
+    <div className="flex items-center justify-between gap-1">
         <button type="button" className="btn btn-ghost btn-icon" onClick={() => goTo(ROOT, true)} disabled={node.id === ROOT} aria-label="Início" title="Início (Home)">
           <Icon name="first" />
         </button>
@@ -669,8 +742,10 @@ export function AnalysisView() {
           <Icon name="last" />
         </button>
       </div>
+  );
 
-      {/* revisão */}
+  const reviewBlock = (
+    <>
       {gameReview && retryIndex === null && (
         <GameReviewPanel
           review={gameReview}
@@ -763,8 +838,10 @@ export function AnalysisView() {
           )}
         </section>
       )}
+    </>
+  );
 
-      {/* ações */}
+  const actionsBlock = (
       <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6 landscape-grid">
         <button type="button" className="btn btn-outline btn-sm" onClick={() => setFlip((f) => !f)} title="Girar tabuleiro (F)">
           <Icon name="flip" size={16} /> Girar
@@ -804,58 +881,296 @@ export function AnalysisView() {
         <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadText("vanta-analise.pgn", buildPgn(), "application/x-chess-pgn")}>
           <Icon name="download" size={16} /> Baixar
         </button>
-        {!source.savedId && main.length > 1 && (
-          <button type="button" className="btn btn-outline btn-sm col-span-3 sm:col-span-6" onClick={() => void saveToHistory()}>
-            <Icon name="history" size={16} /> Salvar no histórico
-          </button>
+      {!source.savedId && main.length > 1 && (
+        <button type="button" className="btn btn-outline btn-sm col-span-3 sm:col-span-6" onClick={() => void saveToHistory()}>
+          <Icon name="history" size={16} /> Salvar no histórico
+        </button>
+      )}
+      </div>
+  );
+
+  const panel = (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 px-3 pb-4 pt-2 landscape-panel">
+      {headerBlock}
+      {engineBlock}
+      {movesBlock}
+      {navBlock}
+      {reviewBlock}
+      {actionsBlock}
+    </div>
+  );
+
+  /* ─────── Análise Detalhada: dados derivados ─────── */
+  const hasVariations = useMemo(
+    () => tree.nodes[ROOT].children.length > 1 || main.some((id) => (tree.nodes[id]?.children.length ?? 0) > 1),
+    [tree, main],
+  );
+
+  // Avaliações por ply: 0 = posição inicial, i = após o lance i (dados do motor).
+  const plyEvals = useMemo(
+    () => [evals[ROOT]?.score ?? null, ...main.map((id) => evals[id]?.score ?? null)] as (Score | null)[],
+    [main, evals],
+  );
+
+  const graphQualityFn = useCallback(
+    (ply: number) => {
+      const item = reviewByPly.get(ply);
+      if (item) return graphQuality(item.verdict);
+      const id = main[ply - 1];
+      return id !== undefined ? quality(id) : undefined;
+    },
+    [reviewByPly, main, quality],
+  );
+
+  const graphSpecialFn = useCallback(
+    (ply: number) => {
+      const item = reviewByPly.get(ply);
+      if (!item) return undefined;
+      if (item.verdict === "brilliant") return "brilliant" as const;
+      if (item.verdict === "great") return "great" as const;
+      return undefined;
+    },
+    [reviewByPly],
+  );
+
+  const criticalItems = useMemo(() => {
+    if (gameReview) {
+      return gameReview.moves
+        .filter((item) => item.verdict === "mistake" || item.verdict === "blunder" || item.verdict === "miss")
+        .map((item) => ({
+          ply: item.ply,
+          no: `${Math.ceil(item.ply / 2)}${item.color === "w" ? "." : "…"}`,
+          san: item.san,
+          label: verdictLabel(item.verdict),
+          tone: `q-${item.verdict}`,
+          best: item.improvementSan ?? item.bestSan,
+        }));
+    }
+    const out: { ply: number; no: string; san: string; label: string; tone: string; best: string | null }[] = [];
+    for (const id of critical) {
+      const n = tree.nodes[id];
+      const j = judgements[id];
+      if (!n.move || !j) continue;
+      const parentId = n.parent as number;
+      const best = evals[parentId]?.best;
+      const bestSan = best ? uciLineToSan(tree.nodes[parentId].fen, [best], 1)[0] : null;
+      out.push({
+        ply: main.indexOf(id) + 1,
+        no: `${Math.ceil(n.move.ply / 2)}${n.move.color === "w" ? "." : "…"}`,
+        san: formatMove(n.move, settings.gameplay.notation),
+        label: QUALITY_LABEL[j.quality],
+        tone: `q-${j.quality}`,
+        best: bestSan,
+      });
+    }
+    return out;
+  }, [gameReview, critical, judgements, main, tree, evals, settings.gameplay.notation]);
+
+  const detailRows = useMemo<DetailRow[]>(() => {
+    const byNo = new Map<number, DetailRow>();
+    const turningPly = gameReview?.turningPointPly ?? null;
+    main.forEach((id, index) => {
+      const move = tree.nodes[id].move;
+      if (!move) return;
+      const ply = index + 1;
+      const no = Math.ceil(ply / 2);
+      const item = reviewByPly.get(ply) ?? null;
+      const score = plyEvals[ply] ?? null;
+      const prev = plyEvals[ply - 1] ?? null;
+      const evalText = score ? formatScore(score, es.evalUnit) : null;
+      let deltaText: string | null = null;
+      let deltaTone: DetailCell["deltaTone"] = null;
+      if (score && prev && score.type === "cp" && prev.type === "cp") {
+        const raw = move.color === "w" ? score.value - prev.value : prev.value - score.value;
+        const abs = es.evalUnit === "centipawns" ? String(Math.abs(raw)) : (Math.abs(raw) / 100).toFixed(2);
+        deltaText = `${raw > 0 ? "+" : raw < 0 ? "−" : ""}${abs}`;
+        deltaTone = Math.abs(raw) < 10 ? "flat" : raw > 0 ? "up" : "down";
+      }
+      const verdict = item?.verdict ?? null;
+      const isNegative =
+        verdict === "inaccuracy" || verdict === "mistake" || verdict === "blunder" || verdict === "miss";
+      const showBest = !!item && !!item.bestSan && item.bestSan !== item.san && (isNegative || focus === "moves");
+      const cell: DetailCell = {
+        ply,
+        san: formatMove(move, settings.gameplay.notation),
+        verdict,
+        reason: item?.coach ?? null,
+        evalText,
+        deltaText,
+        deltaTone,
+        bestSan: item?.bestSan ?? null,
+        showBest,
+      };
+      let row = byNo.get(no);
+      if (!row) {
+        row = { no, white: null, black: null, turning: false };
+        byNo.set(no, row);
+      }
+      if (move.color === "w") row.white = cell;
+      else row.black = cell;
+      if (turningPly === ply) row.turning = true;
+    });
+    return Array.from(byNo.values());
+  }, [main, tree, reviewByPly, plyEvals, es.evalUnit, focus, gameReview, settings.gameplay.notation]);
+
+  /* ─────── blocos específicos da Análise Detalhada ─────── */
+  const selectedScore = plyEvals[currentPly] ?? null;
+  const prevSelected = currentPly > 0 ? plyEvals[currentPly - 1] ?? null : null;
+  const pointDelta =
+    selectedScore && prevSelected && selectedScore.type === "cp" && prevSelected.type === "cp"
+      ? (() => {
+          const raw = selectedScore.value - prevSelected.value;
+          const abs = es.evalUnit === "centipawns" ? String(Math.abs(raw)) : (Math.abs(raw) / 100).toFixed(2);
+          return `${raw > 0 ? "+" : raw < 0 ? "−" : ""}${abs}`;
+        })()
+      : null;
+
+  const graphBlock = (
+    <section className="detail-graph rounded-2xl bg-raised p-3" aria-label="Gráfico de avaliação">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <p className="eyebrow">Avaliação</p>
+        <div className="flex items-baseline gap-2 text-xs">
+          <span className="num text-base font-semibold text-ink">
+            {selectedScore ? formatScore(selectedScore, es.evalUnit) : "—"}
+          </span>
+          <span className="text-faint">
+            {currentPly > 0
+              ? `lance ${Math.ceil(currentPly / 2)}${currentPly % 2 === 1 ? "." : "…"}`
+              : "posição inicial"}
+            {pointDelta && ` · Δ ${pointDelta}`}
+          </span>
+        </div>
+      </div>
+      <div className="detail-graph-canvas mt-2">
+        <EvalGraph
+          evals={plyEvals}
+          current={currentPly}
+          fill
+          onSelect={goToPly}
+          quality={graphQualityFn}
+          special={graphSpecialFn}
+        />
+      </div>
+      <p className="mt-1 text-[0.6875rem] text-faint">
+        Clique no gráfico para ir ao lance. Diamante marca lances brilhantes; pontos, imprecisões e erros.
+      </p>
+      {focus === "graph" && (
+        <div className="detail-critical mt-2">
+          <p className="eyebrow mb-1">Momentos críticos</p>
+          {criticalItems.length === 0 ? (
+            <p className="text-xs text-faint">Nenhum erro ou oportunidade perdida — partida sem viradas bruscas.</p>
+          ) : (
+            <ul className="flex flex-col">
+              {criticalItems.slice(0, 10).map((item) => (
+                <li key={item.ply}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-elev"
+                    onClick={() => goToPly(item.ply)}
+                  >
+                    <span className="num w-8 flex-none text-faint">{item.no}</span>
+                    <span className="font-medium">{item.san}</span>
+                    <span className={item.tone}>{item.label}</span>
+                    {item.best && <span className="ml-auto truncate text-faint">melhor: {item.best}</span>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+
+  const tableBlock = (
+    <section className="detail-table rounded-2xl bg-raised" aria-label="Tabela de lances">
+      <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1">
+        <p className="eyebrow">Lances</p>
+        {!gameReview && (
+          <span className="truncate text-[0.6875rem] text-faint">
+            Execute uma revisão para ver classificações e avaliações
+          </span>
         )}
       </div>
-    </div>
+      <DetailedMoveTable rows={detailRows} currentPly={currentPly} onSelect={goToPly} />
+    </section>
   );
 
   const lastMove = node.move ? { from: node.move.from, to: node.move.to } : null;
   const check = node.move?.check ? findKing(fen, turnOf(fen)) : null;
 
+  const evalBarNode = es.showEvalBar ? (
+    <EvalBar score={currentScore} orientation={orientation} unit={es.evalUnit} />
+  ) : undefined;
+  const boardContent = activeRetry ? (
+    <RetryTrainer
+      key={`${activeRetry.ply}:${activeRetry.fen}`}
+      prompt={activeRetry}
+      index={retryIndex ?? 0}
+      total={retryPrompts.length}
+      onNext={() => setRetryIndex((value) => (value === null ? null : Math.min(retryPrompts.length - 1, value + 1)))}
+      onPrevious={() => setRetryIndex((value) => (value === null ? null : Math.max(0, value - 1)))}
+      onClose={() => setRetryIndex(null)}
+    />
+  ) : (
+    <div className="relative">
+      <Board
+        fen={fen}
+        orientation={orientation}
+        legalMoves={legal}
+        movableColor="both"
+        onMove={onMove}
+        onInvalid={() => playSound("error")}
+        lastMove={lastMove}
+        checkSquare={check}
+        arrows={arrows}
+        label="Tabuleiro de análise"
+      />
+      {loading && (
+        <div className="absolute inset-0 z-50 grid place-items-center bg-bg/60">
+          <span className="spinner" />
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <>
-      <Workspace
-        side={settings.interface.panelSide}
-        top={bar(opposite(orientation))}
-        bottom={bar(orientation)}
-        evalBar={es.showEvalBar ? <EvalBar score={currentScore} orientation={orientation} unit={es.evalUnit} /> : undefined}
-        board={activeRetry ? (
-          <RetryTrainer
-            key={`${activeRetry.ply}:${activeRetry.fen}`}
-            prompt={activeRetry}
-            index={retryIndex ?? 0}
-            total={retryPrompts.length}
-            onNext={() => setRetryIndex((value) => (value === null ? null : Math.min(retryPrompts.length - 1, value + 1)))}
-            onPrevious={() => setRetryIndex((value) => (value === null ? null : Math.max(0, value - 1)))}
-            onClose={() => setRetryIndex(null)}
-          />
-        ) : (
-          <div className="relative">
-            <Board
-              fen={fen}
-              orientation={orientation}
-              legalMoves={legal}
-              movableColor="both"
-              onMove={onMove}
-              onInvalid={() => playSound("error")}
-              lastMove={lastMove}
-              checkSquare={check}
-              arrows={arrows}
-              label="Tabuleiro de análise"
-            />
-            {loading && (
-              <div className="absolute inset-0 z-50 grid place-items-center bg-bg/60">
-                <span className="spinner" />
+      {mode === "detailed" ? (
+        <div className="detail-workspace" data-focus={focus} data-side={settings.interface.panelSide}>
+          <div className="detail-head">{headerBlock}</div>
+          <div className="board-col detail-board">
+            <div className="board-frame">
+              {bar(opposite(orientation))}
+              <div className="board-row">
+                {evalBarNode}
+                {boardContent}
               </div>
-            )}
+              {bar(orientation)}
+              <div className="detail-nav">{navBlock}</div>
+            </div>
           </div>
-        )}
-        panel={<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{panel}</div>}
-      />
+          <div className="detail-main">
+            {graphBlock}
+            {tableBlock}
+            {hasVariations && <div className="detail-variations">{movesBlock}</div>}
+          </div>
+          <div className="detail-side">
+            {engineBlock}
+            {reviewBlock}
+            {actionsBlock}
+          </div>
+        </div>
+      ) : (
+        <Workspace
+          side={settings.interface.panelSide}
+          top={bar(opposite(orientation))}
+          bottom={bar(orientation)}
+          evalBar={evalBarNode}
+          board={boardContent}
+          panel={<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{panel}</div>}
+        />
+      )}
       <Modal
         open={importOpen}
         onClose={() => setImportOpen(false)}
