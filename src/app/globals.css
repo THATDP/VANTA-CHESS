@@ -1766,6 +1766,8 @@ input[type="range"].slider::-moz-range-thumb {
   margin-inline: auto;
   padding: 0.75rem 1rem 1rem;
 }
+/* Avisos sem ações não devem interceptar a navegação sob eles. */
+body:has(.detail-workspace) .toast { pointer-events: none; }
 .detail-workspace[data-eval="true"] {
   --eval-w: 1.5rem;
   --detail-gap: 0.5rem;
