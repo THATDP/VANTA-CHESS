@@ -179,6 +179,7 @@ try {
     ["/customize/", /<title>Personalização/i],
     ["/settings/", /<title>Configurações/i],
     ["/online/", /<title>Online/i],
+    ["/training/", /<title>Treino/i],
   ];
   for (const [route, title] of routes) {
     const page = await fetchAsset(route, "text/html");

@@ -25,6 +25,7 @@ const NAV: NavItem[] = [
   { href: "/", label: "Início", icon: "home" },
   { href: "/play", label: "Jogar", icon: "play" },
   { href: "/online", label: "Online", short: "Online", icon: "users" },
+  { href: "/training/", label: "Treino", icon: "target" },
   { href: "/analysis", label: "Análise", icon: "analysis" },
   { href: "/history", label: "Histórico", icon: "history" },
   { href: "/customize", label: "Personalização", short: "Estilo", icon: "palette" },
@@ -39,7 +40,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const expanded = !ui.navCollapsed;
   const [banner, setBanner] = useState<OnlineNotification | null>(null);
   const isActive = (href: string) =>
-    href === "/" ? pathname === "/" : pathname.startsWith(href);
+    href === "/" ? pathname === "/" : pathname.replace(/\/$/, "").startsWith(href.replace(/\/$/, ""));
 
   useEffect(() => {
     ensureHubStarted();
@@ -82,6 +83,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Link
               key={n.href}
               href={n.href}
+              aria-label={n.label}
               title={expanded ? undefined : n.label}
               aria-current={isActive(n.href) ? "page" : undefined}
             >

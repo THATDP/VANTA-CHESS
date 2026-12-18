@@ -89,6 +89,20 @@ jobs:
           NEXT_PUBLIC_BASE_PATH: "/${{ github.event.repository.name }}"
           CHROME_BIN: /usr/bin/google-chrome
 
+      - name: Verify training navigation, responsive layout, puzzles and session persistence in Chrome
+        run: node scripts/verify-training-browser.mjs
+        env:
+          NEXT_PUBLIC_BASE_PATH: "/${{ github.event.repository.name }}"
+          CHROME_BIN: /usr/bin/google-chrome
+
+      - name: Upload training browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-responsive-local
+          path: .arena/evidencias/treino-visual/
+          if-no-files-found: ignore
+
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
@@ -132,6 +146,20 @@ jobs:
           CHROME_BIN: /usr/bin/google-chrome
         run: VERIFY_BASE_URL="${PAGE_URL%/}" node scripts/verify-browser.mjs
 
+      - name: Verify published training navigation and interactions in Chrome
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          CHROME_BIN: /usr/bin/google-chrome
+        run: VANTA_TEST_URL="${PAGE_URL%/}" node scripts/verify-training-browser.mjs
+
+      - name: Upload published training browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-responsive-published
+          path: .arena/evidencias/treino-visual/
+          if-no-files-found: ignore
+
       - name: Verify the published Pages routes and engine assets over HTTPS
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
@@ -147,7 +175,7 @@ jobs:
           curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/engine/COPYING.txt" -o /tmp/vanta-stockfish-license.txt
           curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/engine/stockfish.js-v19.0.2-source.tar.gz" -o /tmp/vanta-stockfish-source.tar.gz
           curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/api/health" -o /tmp/vanta-health.json
-          for route in play analysis history customize settings online; do
+          for route in play analysis history customize settings online training; do
             curl --fail --silent --show-error --location --retry 8 --retry-delay 5 --retry-all-errors "$base/$route/" -o "/tmp/vanta-$route.html"
           done
           grep -qi '<title>VANTA CHESS' /tmp/vanta-home.html
@@ -157,6 +185,7 @@ jobs:
           grep -qi '<title>Personalização' /tmp/vanta-customize.html
           grep -qi '<title>Configurações' /tmp/vanta-settings.html
           grep -qi '<title>Online' /tmp/vanta-online.html
+          grep -qi '<title>Treino' /tmp/vanta-training.html
           grep -qi 'Stockfish.js 19' /tmp/vanta-stockfish.js
           grep -qi '^content-type: application/wasm' /tmp/vanta-wasm.headers
           grep -qi '<svg' /tmp/vanta-piece.svg
