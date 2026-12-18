@@ -24,6 +24,7 @@ interface NavItem {
 const NAV: NavItem[] = [
   { href: "/", label: "Início", icon: "home" },
   { href: "/play", label: "Jogar", icon: "play" },
+  { href: "/training", label: "Treino", icon: "sparkle" },
   { href: "/online", label: "Online", short: "Online", icon: "users" },
   { href: "/analysis", label: "Análise", icon: "analysis" },
   { href: "/history", label: "Histórico", icon: "history" },
@@ -31,7 +32,7 @@ const NAV: NavItem[] = [
   { href: "/settings", label: "Configurações", short: "Ajustes", icon: "settings" },
 ];
 
-const MOBILE_NAV = NAV.slice(1);
+const MOBILE_NAV = NAV;
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
