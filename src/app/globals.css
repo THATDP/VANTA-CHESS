@@ -2131,3 +2131,13 @@ body:has(.detail-workspace) .toast { pointer-events: none; }
     font-size: 0.9375rem;
   }
 }
+
+/* Seleção compacta de temas de treino, sem alargar a página em telas pequenas. */
+.training-themes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 0.4rem 0.75rem;
+  max-height: 12rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}

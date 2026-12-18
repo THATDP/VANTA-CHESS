@@ -25,10 +25,21 @@ describe("problemas Lichess", () => {
     }
   });
   it("aceita mate imediato alternativo comprovado pelas regras", () => {
-    const fen = "7k/5Q2/6K1/8/8/8/8/8 w - - 0 1";
-    const fixture = { ...puzzles[0], moves: "a1a2 f7e8" };
+    const fixture = { ...puzzles[0], fen: "7k/p4Q2/6K1/8/8/8/8/8 b - - 0 1", moves: "a7a6 f7e8" };
+    const fen = startPuzzle(fixture).fen();
     expect(attempt(fixture, fen, 1, {from:"f7",to:"g7"}).kind).toBe("solved");
     expect(attempt(fixture, fen, 1, {from:"f7",to:"f6"}).kind).toBe("wrong");
   });
   it("rejeita lance ilegal", () => expect(attempt(puzzles[0], startPuzzle(puzzles[0]).fen(), 1, {from:"a1",to:"a8"}).kind).toBe("illegal"));
+});
+
+describe("validação da posição", () => {
+  it("não aceita a solução numa posição ou turno diferente", () => {
+    const p = puzzles[0];
+    const u = p.moves.split(" ")[1];
+    expect(attempt(p, p.fen, 1, { from:u.slice(0,2), to:u.slice(2,4) }).kind).toBe("illegal");
+    expect(attempt(p, startPuzzle(p).fen(), 2, { from:u.slice(0,2), to:u.slice(2,4) }).kind).toBe("illegal");
+    const malformed = { ...p, moves: p.moves.split(" ").slice(0,3).join(" ") };
+    expect(attempt(malformed, startPuzzle(p).fen(), 1, { from:u.slice(0,2), to:u.slice(2,4) }).kind).toBe("illegal");
+  });
 });
