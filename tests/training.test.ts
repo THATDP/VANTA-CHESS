@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Chess } from "chess.js";
-import { attempt, band, bands, moveUci, puzzles, startPuzzle } from "@/features/training/engine";
+import { alternativeLine, attempt, band, bands, moveUci, puzzles, startPuzzle } from "@/features/training/engine";
 
 describe("problemas Lichess", () => {
   it("distribui problemas reais nas quatro faixas", () => {
@@ -41,5 +41,19 @@ describe("validação da posição", () => {
     expect(attempt(p, startPuzzle(p).fen(), 2, { from:u.slice(0,2), to:u.slice(2,4) }).kind).toBe("illegal");
     const malformed = { ...p, moves: p.moves.split(" ").slice(0,3).join(" ") };
     expect(attempt(malformed, startPuzzle(p).fen(), 1, { from:u.slice(0,2), to:u.slice(2,4) }).kind).toBe("illegal");
+  });
+});
+
+describe("alternativa comprovada contra todas as defesas", () => {
+  it("exige o mate final após provar todas as respostas", () => {
+    const fixture = { ...puzzles[0], fen: "7k/p7/3Q3K/8/8/8/8/8 b - - 0 1", moves: "a7a6 d6e5 h8g8 e5g7", themes:"mate mateIn2" };
+    const result = attempt(fixture, startPuzzle(fixture).fen(), 1, {from:"d6",to:"c7"});
+    expect(result.kind).toBe("alternative");
+    expect(alternativeLine(fixture, startPuzzle(fixture).fen(), 1, "d6c7")).toBe("Qc7 Kg8 Qg7#");
+    if (result.kind !== "alternative") throw Error("expected proof");
+    expect(attempt(fixture, result.fen, result.index, {from:"c7",to:"c6"}, true).kind).toBe("wrong");
+    expect(attempt(fixture, result.fen, result.index, {from:result.hint.slice(0,2),to:result.hint.slice(2,4)}, true).kind).toBe("solved");
+    const oneMoveGoal = {...fixture, themes:"mate mateIn1"};
+    expect(attempt(oneMoveGoal, startPuzzle(oneMoveGoal).fen(), 1, {from:"d6",to:"c7"}).kind).toBe("wrong");
   });
 });
